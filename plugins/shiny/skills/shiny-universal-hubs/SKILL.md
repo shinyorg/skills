@@ -262,7 +262,7 @@ services.AddUniversalHubClient<IGameHub>("game", o => o
     .UseBluetoothLE("180D", "6e400002-b5a3-f393-e0a9-e50e24dcca9e")
     .Priority<NearbyClientTransport, HttpClientTransport>());      // optional; default = Use… order
 
-using var scan = client.DiscoverAll().Subscribe(host => { /* host.Transports, host.Endpoint<BleHubEndpoint>()?.Rssi */ });
+using var scan = client.DiscoverAll().Subscribe(host => { /* host.Transports, host.Endpoint<BleHubEndpoint>()?.Rssi */ });   // leaves out this app's own server (by HostId)
 await client.Connect(host, new HubConnectOptions("Allan").Prefer<BleClientTransport>());
 await client.Hub.Move(4);
 await client.Disable<BleClientTransport>();       // Enable / Solo / IsEnabled / EnabledChanged
