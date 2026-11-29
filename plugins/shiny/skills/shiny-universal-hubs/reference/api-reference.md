@@ -115,7 +115,7 @@ public sealed class UniversalHubBuilder
 public class UniversalServerOptions
 {
     public string? LocalName { get; set; }
-    public string HostId { get; set; }                                   // new Guid per launch unless set
+    public string HostId { get; set; }                                   // new Guid per launch unless set; this app's clients leave it out of DiscoverAll
     public TimeSpan ResumeWindow { get; set; } = 30s;                    // zero turns holding off
     public int ResumeBufferSize { get; set; } = 128;
     public Func<UniversalHubFileRequest, bool>? AuthorizeFile { get; set; }
