@@ -53,6 +53,20 @@ triggers:
   - HubClientContext
   - HubHostSighting
   - HubEndpoint
+  - MeasureLatency
+  - LatencyChanged
+  - LatencyInterval
+  - CanMeasureLatency
+  - ReadSignalStrength
+  - SignalStrength
+  - hub latency
+  - hub ping
+  - ble rssi hub
+  - L2CapLink
+  - SecureL2CapLink
+  - BleClientOptions
+  - l2cap link
+  - ble l2cap hub
   - IDynamicHubTransport
   - BleHostTransport
   - HttpHostTransport
@@ -233,7 +247,11 @@ Rules:
 - A stopped hub's service leaves the advertisement unless another running hub shares it.
 - Unadvertised hubs: the client sets `scanFor:` (another advertised service of the host) or uses another transport.
 - `server.BluetoothLE(o => ...)`: `ClientSweepInterval`, `SecureFileTransfers`, `SecureMediaChannels`, `FileTransfer`,
-  `DynamicServiceUuid`. On plain .NET / macOS AppKit register `IBleManager` / `IBleHostingManager` yourself.
+  `DynamicServiceUuid`, `L2CapLink`, `SecureL2CapLink`. On plain .NET / macOS AppKit register `IBleManager` /
+  `IBleHostingManager` yourself.
+- The L2CAP link (3.1+, on by default): every hub client on a device shares ONE L2CAP channel carrying calls, pushes,
+  files and media at L2CAP speed; GATT frames are the automatic fallback (old host, no L2CAP, `L2CapLink = false`).
+  Client opt-out: `UseBluetoothLE(svc, chr, o => o.L2CapLink = false)`. An `IBleFileHandler` turns the link off.
 
 ### HTTP specifics
 
@@ -288,6 +306,9 @@ Names must match or the handshake refuses. Dynamic hubs are JSON.
   `ConnectionFailed`.
 - Files: `o.EnableFileTransfers(dir, ft => ...)` + `o.AuthorizeFile` (all transports); client `UploadFile`,
   `UploadStream`, `DownloadFile` -> `HubFileTransferResult`, progress `HubTransferProgress`.
+- Link quality: `client.MeasureLatency()` / `Latency` / `LatencyChanged` on every transport (or
+  `o.LatencyInterval = TimeSpan.FromSeconds(2)` at registration; off by default); `client.ReadSignalStrength()` is dBm
+  over BLE, null elsewhere; `host.SignalStrength` at discovery. `CanMeasureLatency` is false for hosts before 3.1.
 - Media channels: `o.EnableMediaChannels(maxPacketSize)`; `client.OpenMediaChannel()` -> `IHubMediaChannel`
   (`Send`, `Receive`, `Completion`); host `IHubContext.MediaChannelOpened`.
 
@@ -324,6 +345,9 @@ await client.Hub.Invoke("Answer", [json]);
   Nearby; clients add `NSAllowsLocalNetworking`.
 - Android: BLE permissions, `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`,
   `usesCleartextTraffic`; Nearby adds its own and needs Google Play services.
+- Android 17+: `ACCESS_LOCAL_NETWORK` is a runtime permission. The HTTP transport declares it and requests it (via Shiny's
+  `AndroidPlatform` - the app needs `UseShiny()`) before hosting, discovering or connecting; refused, it fails with the
+  reason rather than silently finding nothing.
 
 ## Upgrading from Shiny.BluetoothLE.Hubs / older UniversalHubs
 

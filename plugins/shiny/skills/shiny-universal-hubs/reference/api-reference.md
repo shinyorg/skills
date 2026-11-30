@@ -239,7 +239,7 @@ public sealed class HubClientContext
 }
 
 public sealed record HubHostSighting(string Name, string? HostId, HubEndpoint? Endpoint);   // Endpoint null = gone
-public abstract record HubEndpoint;
+public abstract record HubEndpoint { public virtual int? SignalStrength => null; }   // dBm at discovery, BLE overrides
 
 public interface IHubConnectionTransport          // one connection's link
 {
@@ -253,6 +253,9 @@ public interface IHubConnectionTransport          // one connection's link
     Task Close(CancellationToken cancellationToken);
     bool CanOpenMediaChannel { get; }
     Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken);
+    bool CanPing => false;                                                    // default: no latency
+    Task Ping(CancellationToken cancellationToken);                           // one round trip; the host answers without hub code
+    Task<int?> ReadSignalStrength(CancellationToken cancellationToken);        // default: null (dBm when the link is a readable radio)
 }
 public interface IHubConnectionTransportEvents
 {
@@ -272,6 +275,7 @@ public static IServiceCollection AddUniversalHubClient<TContract>(this IServiceC
 public class UniversalHubClientOptions
 {
     public bool AutomaticReconnect { get; set; } = true;
+    public TimeSpan? LatencyInterval { get; set; }   // null (default) = measure only on MeasureLatency(); e.g. 2s for a live readout
     public UniversalHubClientOptions UseTransport<TTransport>(Func<IServiceProvider, TTransport> create, Action<IServiceCollection>? services = null) where TTransport : class, IHubClientTransport;
     public UniversalHubClientOptions Priority(params Type[] transports);
     public UniversalHubClientOptions Priority<T1, T2>();  // <T1,T2,T3>, <T1,T2,T3,T4>
@@ -297,6 +301,11 @@ public interface IHubConnection
     Task<HubFileTransferResult> DownloadFile(string remoteFileName, string localFilePath, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default);
     bool CanOpenMediaChannel { get; }
     Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken = default);
+    bool CanMeasureLatency { get; }                  // false for hosts before 3.1 and transports without pings
+    TimeSpan? Latency { get; }                       // the last round trip, null until measured / while disconnected
+    event EventHandler<TimeSpan>? LatencyChanged;
+    Task<TimeSpan> MeasureLatency(CancellationToken cancellationToken = default);   // NotSupportedException when !CanMeasureLatency
+    Task<int?> ReadSignalStrength(CancellationToken cancellationToken = default);   // dBm over BLE, null elsewhere
 }
 public interface IHubProxy<out TContract> : IHubConnection { TContract Hub { get; } }
 
@@ -318,6 +327,7 @@ public sealed record HubHostInfo(string Key, string Name, string? HostId)
     public IReadOnlyDictionary<Type, HubEndpoint> Endpoints { get; }
     public IReadOnlyList<Type> Transports { get; }                   // priority order; empty = gone
     public TEndpoint? Endpoint<TEndpoint>() where TEndpoint : HubEndpoint;
+    public int? SignalStrength { get; }               // the strongest any transport saw (dBm), null when none has one
     public bool IsSeenOver<TTransport>() where TTransport : IHubClientTransport;
 }
 
@@ -370,6 +380,7 @@ public sealed record HubMediaChannelEventArgs(HubConnectedClient Client, IHubMed
 hub.UseBluetoothLE(string serviceUuid, string characteristicUuid, bool advertise = true);
 server.BluetoothLE(Action<BluetoothLETransportOptions> configure);
 options.UseBluetoothLE(string serviceUuid, string characteristicUuid, string? scanFor = null);   // client
+options.UseBluetoothLE(string serviceUuid, string characteristicUuid, Action<BleClientOptions> configure, string? scanFor = null);
 definition.UseBluetoothLE(string characteristicUuid, string? serviceUuid = null, bool advertise = true);   // dynamic hub
 
 public sealed class BluetoothLETransportOptions
@@ -379,11 +390,21 @@ public sealed class BluetoothLETransportOptions
     public bool SecureMediaChannels { get; set; }
     public L2CapTransferOptions? FileTransfer { get; set; }
     public string? DynamicServiceUuid { get; set; }
+    public bool L2CapLink { get; set; } = true;        // serve the L2CAP link; off by itself with an IBleFileHandler
+    public bool SecureL2CapLink { get; set; }
 }
+
+public sealed class BleClientOptions
+{
+    public bool L2CapLink { get; set; } = true;        // use the host's L2CAP link when it serves one; GATT frames otherwise
+}
+// The L2CAP link: one L2CAP channel per device carries every hub connection to it (the peer-link session - calls, pushes,
+// files, media) at L2CAP speed. PSM read from characteristic e9a6f2b1-4c7d-4a35-9b1e-6d2f0c8a5e71 in each hub service.
+// Fallback to GATT frames (+ separate file/media PSMs): host before 3.1 or link off, no L2CAP (Android < 29), opt-out.
 
 public sealed class BleHostTransport : IDynamicHubTransport;        // DisplayName "Bluetooth LE"
 public sealed class BleClientTransport : IHubClientTransport;
-public sealed record BleHubEndpoint(IPeripheral Peripheral, string? Name, int Rssi) : HubEndpoint { public string Id { get; } }
+public sealed record BleHubEndpoint(IPeripheral Peripheral, string? Name, int Rssi) : HubEndpoint { public string Id { get; } public override int? SignalStrength => Rssi; }
 public interface IBleFileHandler { Task Handle(BleFileRequest request, CancellationToken cancellationToken); }   // take over L2CAP files
 connection.Peripheral(); client.Peripheral();                     // Shiny.BluetoothLE.Hosting.IPeripheral
 ```
