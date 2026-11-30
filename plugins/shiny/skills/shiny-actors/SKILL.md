@@ -1,6 +1,6 @@
 ---
 name: shiny-actors
-description: Generate code using Shiny.Actors — Orleans-style virtual actors without the ceremony, AOT/trim-clean, running anywhere .NET runs including .NET MAUI and Blazor WebAssembly. Covers actor interfaces and source-generated proxies, the ShinyActorBuilder (AddShinyActors), persistent state with ETags, named states and auto-save, event-sourced JournaledActor with snapshots, state and event migrations, typed streams (durable, implicit consumers), timers and persistent reminders (background jobs via Shiny.Jobs, on-time OS notifications via Shiny.Notifications), concurrency control ([Reentrant], [AlwaysInterleave], [ReadOnly], [StatelessWorker]), call filters and request context, OpenTelemetry traces and metrics, remoting over HTTP (Shiny.Net.HttpServer server, RemoteActorSystem client), mDNS discovery of actor servers, Shiny.DocumentDb storage (SQLite, PostgreSQL, IndexedDB...), and the ActorTestHost testing kit.
+description: Generate code using Shiny.Actors — Orleans-style virtual actors without the ceremony, AOT/trim-clean, running anywhere .NET runs including .NET MAUI and Blazor WebAssembly. Covers actor interfaces and source-generated proxies, the ShinyActorBuilder (AddShinyActors), persistent state with ETags, named states and auto-save, event-sourced JournaledActor with snapshots, state and event migrations, typed streams (durable, implicit consumers), timers and persistent reminders (background jobs via Shiny.Jobs, on-time OS notifications via Shiny.Notifications), concurrency control ([Reentrant], [AlwaysInterleave], [ReadOnly], [StatelessWorker]), call filters and request context, OpenTelemetry traces and metrics, remoting over HTTP (Shiny.Net.HttpServer server, RemoteActorSystem client), the device-to-device actor mesh over Shiny.UniversalHubs (Bluetooth LE, Wi-Fi, Multipeer, Nearby) with challenge-response authentication, mDNS discovery of actor servers, Shiny.DocumentDb storage (SQLite, PostgreSQL, IndexedDB...), and the ActorTestHost testing kit.
 auto_invoke: true
 triggers:
 - Shiny.Actors
@@ -62,8 +62,24 @@ triggers:
 - StreamHeartbeat
 - AdvertiseOverMdns
 - ActorAdvertisement
+- Shiny.Actors.Mesh
+- actor mesh
+- UseMesh
+- AddActorMesh
+- IActorMeshHub
+- ActorMesh
+- ActorMeshTransport
+- CreateActorSystem
+- SharedKeyAuthenticator
+- SharedKeyCredentials
+- RequireSharedKey
+- IActorMeshAuthenticator
+- IActorMeshCredentials
+- ActorMeshAuthenticationException
+- ActorMeshOptions
 - ActorDeadlockException
 - CallTimeout
+- MailboxCapacity
 - ActivationRetryBackoff
 - IActorDeadLetterObserver
 - AddDeadLetterObserver
@@ -114,6 +130,7 @@ server). Other processes and devices can call them over HTTP.
 | `Shiny.Actors.Jobs` | Fire reminders from OS background jobs | `UseBackgroundReminders()` |
 | `Shiny.Actors.Notifications` | Reminders become on-time OS notifications | `UseReminderNotifications()` |
 | `Shiny.Actors.Discovery` | Find actor servers on the LAN (mDNS) | `UseDiscovery()` |
+| `Shiny.Actors.Mesh` | Actors between devices over Shiny.UniversalHubs (BLE, Wi-Fi, Multipeer, Nearby) | `UseMesh(...)` + `server.AddActorMesh(...)` |
 | `Shiny.Actors.Testing` | `ActorTestHost` | (test code) |
 
 ## Setup
@@ -267,6 +284,9 @@ await this.RegisterReminderAsync("invoice", TimeSpan.FromHours(1), TimeSpan.From
 - **Timeouts.** `o.CallTimeout` (default 30 s, wall-clock) throws `TimeoutException` to the caller and cancels the
   call's token. Long-running work belongs in a `[OneWay]` call or a reminder, not a long ask; set
   `Timeout.InfiniteTimeSpan` only deliberately.
+- **Back pressure.** `o.MailboxCapacity = n` bounds the calls waiting on each actor; callers past it wait for room
+  (asks, tells and stream events alike). Calls a running turn is waiting on skip the limit, so a call back into the
+  actor can't deadlock on a full mailbox. A timer tick that finds no room is dropped.
 
 ## Pipeline
 
@@ -309,6 +329,38 @@ using var remote = new RemoteActorSystem(new Uri("http://192.168.1.20:8080/actor
   client; dispose what `Connect` returns. Apple platforms need `_shinyactors._tcp` in
   `NSBonjourServices` plus `NSLocalNetworkUsageDescription`.
 
+### Mesh (device to device, `Shiny.Actors.Mesh`)
+
+```csharp
+// host - UseMesh says what is served and how callers authenticate; AddActorMesh adds the hub + transports
+services.AddShinyActors(x => x.UseMesh(mesh => mesh
+    .Expose<IChatRoom>().ExposeStream<ChatMessage>()
+    .RequireSharedKey(meshKey)                                  // or Authenticate(custom) or AllowAnonymous() - one is required
+    .MapRequestContext("device", user => user.Identity?.Name)));
+services.AddUniversalServer(server => server
+    .AddActorMesh(hub => hub.UseHttp("_chat._tcp").UseBluetoothLE("180D", ChatCharacteristic)));
+
+// client - a Universal Hubs client for IActorMeshHub, connected by the app, then CreateActorSystem
+services.AddUniversalHubClient<IActorMeshHub>(ActorMesh.HubName, o => o.UseHttp("_chat._tcp").UseBluetoothLE("180D", ChatCharacteristic));
+await client.Connect(host, new HubConnectOptions("Allan's phone"));
+var actors = client.CreateActorSystem(new SharedKeyCredentials(meshKey, "allans-phone"));
+```
+
+- **Two registrations, both required.** `AddUniversalServer` can only be called once per app, so the mesh is a hub on
+  it (`AddActorMesh`) beside the app's own hubs. Without `UseMesh` the hub has nothing to serve.
+- **Authentication is mandatory to choose.** Registration throws until a mesh picks `RequireSharedKey`, `Authenticate`
+  or `AllowAnonymous` - anyone in radio range can connect. Make keys with `SharedKeyAuthenticator.GenerateKey()` (32
+  bytes, at least 16) and distribute them out of band (QR, pairing, a server).
+- **What it guarantees.** Single-use challenge bound to host + connection; a wrong answer closes the connection; the
+  host proves the key back (`SharedKeyCredentials` disconnects from a host that can't); unauthenticated connections
+  close after `AuthenticationTimeout` (15 s). It authenticates the connection, not each message - say so when the link
+  isn't encrypted.
+- **Authorization** mirrors HTTP: `Expose<T>(call => call.User...)`, `ExposeStream<T>(s => ...)`, plus
+  `call.Caller.Connection` (transport, client name). Refusals are `RemoteActorException` 403; bad credentials throw
+  `ActorMeshAuthenticationException`.
+- **Connecting is the app's job**; `ActorMeshTransport` authenticates lazily and re-authenticates on a new connection.
+  Durable streams resume across drops on every transport.
+
 ## Testing
 
 ```csharp
@@ -349,9 +401,6 @@ Assert.Contains(host.Calls, c => c.Method == "Add");
 
 ## Gotchas to mention when relevant
 
-- **SQLite security pin.** Shiny.DocumentDb.Sqlite pulls in a vulnerable SQLitePCLRaw. Pin
-  `SQLitePCLRaw.lib.e_sqlite3.android` on Android, `.ios` on iOS, and the plain package elsewhere. **Never** add the
-  plain one to an Android target: its Linux `.so` crashes the app at startup.
 - **Blazor IndexedDB.** Register an `IndexedDbDocumentStore` with `options.MapActorDocuments()`, then call
   `actors.UseDocumentDb()` with no arguments.
 - **Saving on mobile.** Use `[AutoSave]`, or call `DeactivateAllAsync()` when the app sleeps; the OS kills
