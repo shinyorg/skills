@@ -405,4 +405,3 @@ any demo project id and fake API key.
 - `src/Shiny.DocumentDb.Firestore.Mobile/MobileFirestoreDocumentStore.Stub.cs` — `net11.0` throw-stub
 - `firebase_ios/native/firestore/ShinyFirebaseFirestore/Firestore.swift` — the iOS slim `@objc` surface
 - `src/Shiny.Firebase.Firestore.iOS.Binding/ApiDefinitions.cs` — binds that surface
-- `samples/FirestoreEmulatorSample/MainActivity.cs` — end-to-end Android emulator harness
