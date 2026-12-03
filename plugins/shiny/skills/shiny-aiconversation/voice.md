@@ -9,7 +9,7 @@ conversation owns the audio and only uses the session's public API (`Send`, `Int
 ## Registration
 
 The voice package registers **no speech engines**. Register the Shiny.Speech providers you want yourself
-(native, Azure, OpenAI, ElevenLabs, Typecast, Microsoft.Extensions.AI, Linux Whisper...). On Android prefer a
+(native, Azure, OpenAI, ElevenLabs, Typecast, Microsoft.Extensions.AI, Whisper...). On Android prefer a
 cloud speech-to-text provider; the native recognizer isn't good enough for conversation.
 
 ```csharp

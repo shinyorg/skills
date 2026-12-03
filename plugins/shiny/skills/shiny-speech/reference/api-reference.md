@@ -9,7 +9,7 @@ dotnet add package Shiny.Speech.Azure            # Optional: Azure AI Speech
 dotnet add package Shiny.Speech.ElevenLabs       # Optional: ElevenLabs STT (Scribe) + TTS
 dotnet add package Shiny.Speech.Typecast         # Optional: Typecast TTS (TTS only)
 dotnet add package Shiny.Audio.Linux             # Required on Linux: audio capture/playback
-dotnet add package Shiny.Speech.Linux.Whisper    # Optional: offline on-device STT on Linux (STT only)
+dotnet add package Shiny.Speech.Whisper          # Optional: offline on-device STT + file transcription, every OS (STT only)
 ```
 
 ## Namespaces
@@ -1127,22 +1127,20 @@ public record ElevenLabsConfig
 
 > **ElevenLabs Scribe is request/response, not streaming.** `CloudSpeechToText` buffers the captured PCM until `Stop()` is called, wraps it in a WAV container, and posts a single multipart request to `/v1/speech-to-text`. One final `SpeechRecognitionResult` is yielded. For continuous partial results across long sessions, use Azure.
 
-### Whisper on-device, Linux (Shiny.Speech.Linux.Whisper)
+### Whisper on-device (Shiny.Speech.Whisper)
 
 ```csharp
-using Shiny.Speech.Linux;   // WhisperConfig, WhisperSpeechToTextProvider, WhisperModelResolver
-using Whisper.net.Ggml;     // GgmlType, QuantizationType
+using Shiny.Speech.Whisper;   // WhisperConfig, IWhisperTranscriber, WhisperModels, IWhisperModelStore, WhisperFactoryCache
+using Whisper.net.Ggml;       // GgmlType, QuantizationType
 
-public static class WhisperServiceCollectionExtensions
+public static class WhisperSpeechServiceCollectionExtensions   // namespace Shiny
 {
-    // No-op off Linux. Call AddLinuxAudio() FIRST — this consumes IAudioSource.
-    IServiceCollection AddLinuxWhisperSpeechToText(
-        this IServiceCollection services,
-        WhisperConfig? config = null);
+    // Config + IWhisperModelStore + WhisperFactoryCache + IWhisperTranscriber. No IAudioSource needed.
+    IServiceCollection AddWhisperTranscriber(this IServiceCollection services, WhisperConfig? config = null);
 
-    IServiceCollection AddLinuxWhisperSpeechToText(
-        this IServiceCollection services,
-        GgmlType modelType,
+    // Everything above + ISpeechToTextService (live). Linux: AddLinuxAudio() first.
+    IServiceCollection AddWhisperSpeechToText(this IServiceCollection services, WhisperConfig? config = null);
+    IServiceCollection AddWhisperSpeechToText(this IServiceCollection services, GgmlType modelType,
         QuantizationType quantization = QuantizationType.NoQuantization);
 }
 ```
@@ -1152,50 +1150,132 @@ public static class WhisperServiceCollectionExtensions
 ```csharp
 public record WhisperConfig
 {
-    // Model
-    GgmlType ModelType { get; set; } = GgmlType.Base;   // Tiny/Base for a Pi; *En variants for English-only
+    // Model (read on every load; change ModelType/Quantization to switch models at runtime)
+    GgmlType ModelType { get; set; } = GgmlType.Base;
     QuantizationType Quantization { get; set; } = QuantizationType.NoQuantization;
-    string? ModelPath { get; set; }                     // explicit .bin; else cached under ModelDirectory
-    string? ModelDirectory { get; set; }                // default ~/.local/share/shiny.speech/whisper
-    bool AutoDownloadModel { get; set; } = true;        // pulls from Hugging Face on first use
+    string? ModelPath { get; set; }                     // explicit .bin; else ModelDirectory + catalog file name
+    string? ModelDirectory { get; set; }                // default WhisperModelStore.DefaultModelDirectory (per OS)
+    bool AutoDownloadModel { get; set; } = true;        // false = throw FileNotFoundException when not downloaded
+    Uri? ModelDownloadBaseUri { get; set; }             // mirror serving the same file names
 
     // Inference
     int? Threads { get; set; }                          // default min(ProcessorCount - 1, 4)
-    bool UseGpu { get; set; }                           // needs Whisper.net.Runtime.Cuda/.Vulkan
-    string Language { get; set; } = "auto";             // overridden by SpeechRecognitionOptions.Culture
-    bool Translate { get; set; }                        // translate to English instead of transcribing
-    string? InitialPrompt { get; set; }                 // bias the decoder toward domain vocabulary
-    bool CarryContextBetweenUtterances { get; set; }    // off — stops one bad result poisoning the next
+    bool UseGpu { get; set; } = true;                   // Metal on Apple silicon; CUDA/Vulkan need their runtime package
+    string Language { get; set; } = "auto";             // live: overridden by SpeechRecognitionOptions.Culture
+    bool Translate { get; set; }
+    string? InitialPrompt { get; set; }
+    bool CarryContextBetweenUtterances { get; set; }    // live only
     float NoSpeechThreshold { get; set; } = 0.6f;
-    bool FilterNonSpeechAnnotations { get; set; } = true;  // strips [BLANK_AUDIO], (wind blowing), ♪
+    bool FilterNonSpeechAnnotations { get; set; } = true;
 
-    // Voice activity detection (how the mic stream is chunked into utterances)
-    int SilenceRmsThreshold { get; set; } = 500;        // 0–32767
+    // Live VAD
+    int SilenceRmsThreshold { get; set; } = 500;
     int MinUtteranceDurationMs { get; set; } = 300;
     int MaxUtteranceDurationMs { get; set; } = 30_000;
     TimeSpan TranscriptionTimeout { get; set; } = TimeSpan.FromMinutes(5);
 }
 ```
 
+### File transcription
+
 ```csharp
-public class WhisperSpeechToTextProvider : ISpeechToTextProvider, IDisposable
+public interface IWhisperTranscriber
 {
-    // Download + load the model up front instead of on the first utterance.
-    Task PrepareAsync(CancellationToken cancellationToken = default);
+    Task<WhisperTranscription> TranscribeFileAsync(string path, WhisperTranscriptionOptions? options = null, CancellationToken ct = default);
+    Task<WhisperTranscription> TranscribeAsync(Stream wavStream, WhisperTranscriptionOptions? options = null, CancellationToken ct = default);
+    Task<WhisperTranscription> TranscribeSamplesAsync(ReadOnlyMemory<float> samples16kMono, WhisperTranscriptionOptions? options = null, CancellationToken ct = default);
 }
 
-public static class WhisperModelResolver
+public record WhisperTranscriptionOptions
 {
-    static string DefaultModelDirectory { get; }
-    static string GetModelFileName(GgmlType type, QuantizationType quantization);
-    static Task<string> ResolveAsync(WhisperConfig config, ILogger logger, CancellationToken ct = default);
+    string? Language { get; init; }                     // null = config
+    bool? Translate { get; init; }
+    string? InitialPrompt { get; init; }
+    bool? FilterNonSpeechAnnotations { get; init; }
+    IProgress<double>? Progress { get; init; }          // 0..1
+    Action<WhisperSegment>? SegmentReceived { get; init; }
+}
+
+public sealed record WhisperTranscription(string Text, IReadOnlyList<WhisperSegment> Segments,
+    string? Language, TimeSpan AudioDuration, TimeSpan ProcessingTime) { bool HasSpeech { get; } }
+public sealed record WhisperSegment(TimeSpan Start, TimeSpan End, string Text, float Probability);
+
+public static class WhisperAudio     // WAV (PCM 8/16/24/32, float 32/64, extensible) -> 16 kHz mono float
+{
+    const int SampleRate = 16000;
+    static Task<float[]> ReadWavFileAsync(string path, CancellationToken ct = default);
+    static Task<float[]> ReadWavAsync(Stream stream, CancellationToken ct = default);
+    static float[] ReadWav(ReadOnlySpan<byte> wav);
+    static float[] FromPcm16(ReadOnlySpan<byte> pcm, int sampleRate, int channels = 1);
+    static float[] Resample(float[] input, int fromRate, int toRate);
+}
+
+public static class WhisperText { static string RemoveNonSpeechAnnotations(string text); }
+```
+
+### Models, download and loading
+
+```csharp
+public sealed record WhisperModelInfo(GgmlType Type, QuantizationType Quantization, string DisplayName,
+    string FileName, Uri DownloadUri, long SizeBytes, string Sha256, bool IsEnglishOnly,
+    int Speed, int Accuracy, string GoodFor)   // Speed/Accuracy 1..5
+{
+    bool IsQuantized { get; }
+    string SizeDisplay { get; }   // "148 MB"
+}
+
+public enum WhisperDeviceClass { Desktop, Mobile, SingleBoardComputer }
+
+public static class WhisperModels
+{
+    static IReadOnlyList<WhisperModelInfo> All { get; }
+    static WhisperModelInfo? Find(GgmlType type, QuantizationType quantization = NoQuantization);
+    static WhisperModelInfo? Find(WhisperConfig config);
+    static WhisperModelInfo? FindByFileName(string fileName);
+    static WhisperModelInfo GetRecommended(WhisperDeviceClass deviceClass, bool englishOnly = false);
+    static WhisperModelInfo GetRecommended(bool englishOnly = false);   // for this device
+    static WhisperDeviceClass CurrentDeviceClass { get; }
+    static string GetFileName(GgmlType type, QuantizationType quantization = NoQuantization);
+    static Uri GetDownloadUri(GgmlType type, QuantizationType quantization = NoQuantization, Uri? baseUri = null);
+}
+
+public enum WhisperModelFileState { Missing, WrongSize, NotAModel, Ready }
+public readonly record struct WhisperDownloadProgress(long BytesDownloaded, long? TotalBytes) { double? Fraction { get; } }
+
+public interface IWhisperModelStore
+{
+    string ModelDirectory { get; }
+    string ConfiguredModelPath { get; }
+    string GetModelPath(WhisperModelInfo model);                 // every member also has a (GgmlType, QuantizationType) overload
+    WhisperModelFileState GetFileState(WhisperModelInfo model);
+    bool IsDownloaded(WhisperModelInfo model);                   // exact size + ggml header
+    IReadOnlyList<WhisperModelInfo> GetDownloadedModels();
+    Task<string> DownloadAsync(WhisperModelInfo model, IProgress<WhisperDownloadProgress>? progress = null, CancellationToken ct = default);
+    Task<bool> VerifyAsync(WhisperModelInfo model, CancellationToken ct = default);   // SHA-256
+    bool Delete(WhisperModelInfo model);
+    Task<string> ResolveAsync(IProgress<WhisperDownloadProgress>? progress = null, CancellationToken ct = default);
+}
+// WhisperModelStore(WhisperConfig config, ILogger<WhisperModelStore>? logger = null, HttpClient? httpClient = null)
+// static string WhisperModelStore.DefaultModelDirectory
+
+public sealed class WhisperFactoryCache : IDisposable    // one loaded model per file per process, shared
+{
+    Task PrepareAsync(IProgress<WhisperDownloadProgress>? downloadProgress = null, CancellationToken ct = default);
+    bool IsLoaded { get; }
+    string? RuntimeInfo { get; }                         // e.g. "MTL : EMBED_LIBRARY = 1 | CPU : NEON = 1 ..."
+    static string? LoadedRuntime { get; }                // "Cpu", "Cuda", "CoreML"...
+    void Unload();
+}
+
+public class WhisperSpeechToTextProvider : ISpeechToTextProvider, IDisposable
+{
+    Task PrepareAsync(CancellationToken ct = default);
 }
 ```
 
-> **Whisper is STT only and batch, not streaming.** There is no Whisper TTS. Every
-> `SpeechRecognitionResult` has `IsFinal = true` — the provider runs client-side VAD over the PCM mic
-> stream and turns each speech→silence segment into one local inference pass. Requires `libstdc++6` +
-> glibc 2.31; on x86/x64 the CPU must support AVX/AVX2/FMA/F16C (else add `Whisper.net.Runtime.NoAvx`).
+> **Whisper is STT only and batch, not streaming.** There is no Whisper TTS. Live results all have
+> `IsFinal = true`. `Shiny.Speech.Linux.Whisper` (`AddLinuxWhisperSpeechToText`, `Shiny.Speech.Linux.*`)
+> has been removed; migrate to this package.
 
 ## Troubleshooting
 
