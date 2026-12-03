@@ -601,6 +601,9 @@ When generating Whisper code:
   osx-x64, osx-arm64 (Metal built in; `UseGpu` defaults to true), iOS, Mac Catalyst, Android. Add
   `Whisper.net.Runtime.Cuda` / `.Vulkan` / `.CoreML` / `.OpenVino` in the app for other accelerators,
   `Whisper.net.Runtime.NoAvx` for x64 CPUs without AVX/AVX2/FMA/F16C. Linux needs `libstdc++6` + glibc 2.31+.
+- **Never generate MSBuild workarounds that remove or copy Whisper natives** (for example in a macOS
+  MAUI head). The package's `buildTransitive` targets already give each app only its own platform/RID
+  natives, also through a referencing class library; `ShinyWhisperFilterNatives=false` turns that off.
 - `WhisperAudio.ReadWav` / `FromPcm16` / `Resample` convert audio to 16 kHz mono floats; compressed
   formats (MP3/AAC) must be converted to WAV first.
 
