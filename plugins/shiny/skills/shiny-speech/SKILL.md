@@ -229,6 +229,26 @@ triggers:
   - no cloud speech
   - air-gapped
   - Shiny.Speech.Whisper
+  - parakeet
+  - nvidia parakeet
+  - parakeet tdt
+  - sherpa-onnx
+  - push to talk dictation
+  - fast offline dictation
+  - Shiny.Speech.Parakeet
+  - AddParakeetSpeechToText
+  - AddParakeetTranscriber
+  - IParakeetTranscriber
+  - ParakeetTranscription
+  - ParakeetConfig
+  - ParakeetModel
+  - ParakeetModels
+  - ParakeetModelInfo
+  - IParakeetModelStore
+  - ParakeetModelStore
+  - ParakeetRecognizerCache
+  - ParakeetSpeechToTextProvider
+  - ParakeetDownloadProgress
   - AddWhisperSpeechToText
   - AddWhisperTranscriber
   - IWhisperTranscriber
@@ -299,6 +319,7 @@ Invoke this skill when the user wants to:
 - `Shiny.Speech.Typecast` — Typecast TTS provider (TTS only, via the `typecast-csharp` SDK)
 - `Shiny.Audio.Linux` — Linux audio backend (PulseAudio/PipeWire with ALSA fallback). Required on Linux; nothing else registers audio services there
 - `Shiny.Speech.Whisper` — On-device, offline STT and audio-file transcription via Whisper/whisper.cpp on macOS, Windows, Linux, iOS and Android, with a model catalog and downloader. STT only (there is no Whisper TTS)
+- `Shiny.Speech.Parakeet` — On-device, offline STT and transcription with NVIDIA Parakeet TDT through sherpa-onnx on macOS, Windows, Linux and Android (no iOS). Much faster than Whisper at the same accuracy (push-to-talk dictation); 25 European languages (v3) or English (v2). STT only
 - `Shiny.Speech.Linux.Whisper` — **removed**; replaced by `Shiny.Speech.Whisper`. When you see it (or `AddLinuxWhisperSpeechToText` / `using Shiny.Speech.Linux;`) in existing code, migrate it to `AddWhisperSpeechToText` / `using Shiny.Speech.Whisper;`
 
 **Namespace**: `Shiny.Speech`
@@ -357,6 +378,7 @@ dotnet add package Shiny.Audio.Linux
 dotnet add package Shiny.Speech.Azure          # or .OpenAI / .ElevenLabs / .Typecast
 # ...or run recognition offline on the device itself (STT only):
 dotnet add package Shiny.Speech.Whisper
+dotnet add package Shiny.Speech.Parakeet       # Optional: fast offline STT (Parakeet via sherpa-onnx): macOS, Windows, Linux, Android
 ```
 
 ### 2. Configure in MauiProgram.cs (or Blazor Program.cs)
@@ -577,6 +599,46 @@ Bring-your-own downloader (resumable / background transfers): download `model.Do
 `model.Sha256` or `store.VerifyAsync(model)`). `IsDownloaded` is true only for a file of the exact
 catalog size starting with the ggml header, so a partial file reads as not downloaded and is never
 loaded.
+
+**Fast offline STT and push to talk (Parakeet)** — when the user wants dictation that feels instant (hold a key,
+talk, let go), or Whisper is too slow, use `Shiny.Speech.Parakeet`: NVIDIA Parakeet TDT 0.6B through sherpa-onnx,
+on macOS, Windows, Linux and Android (there is **no iOS** runtime). 34 s of speech decode in under a second on
+Apple silicon CPU. 25 European languages (`ParakeetModel.TdtV3`) or English only (`ParakeetModel.TdtV2English`);
+other languages need Whisper.
+
+```csharp
+using Shiny;
+using Shiny.Speech.Parakeet;
+
+builder.Services.AddParakeetTranscriber(new ParakeetConfig { Model = ParakeetModel.TdtV3, AutoDownloadModel = false });
+// or live ISpeechToTextService (one final result per utterance): builder.Services.AddParakeetSpeechToText(ParakeetModel.TdtV3);
+
+public class DictationViewModel(IParakeetModelStore store, ParakeetRecognizerCache cache, IParakeetTranscriber transcriber)
+{
+    async Task Prepare(CancellationToken ct)
+    {
+        var model = ParakeetModels.GetRecommended(englishOnly: false);   // ~670 MB, 4 files
+        if (!store.IsDownloaded(model))
+            await store.DownloadAsync(model, new Progress<ParakeetDownloadProgress>(p => this.Fraction = p.Fraction), ct);
+        await cache.PrepareAsync();                                    // load (~1 s) before the first key press
+    }
+
+    // Key released: hand over the 16 kHz 16-bit PCM captured while it was held.
+    async Task<string> Released(byte[] pcm, CancellationToken ct)
+        => (await transcriber.TranscribePcm16Async(pcm, 16000, cancellationToken: ct)).Text;
+}
+```
+
+When generating Parakeet code:
+- **Never target iOS** with it; suggest Whisper or the native recognizer there.
+- **Output already has punctuation and capitals**; don't add a punctuation pass.
+- **Memory:** about 2 GB while loaded; `ParakeetConfig.UnloadAfter` (default 10 min) lets it go when idle. Don't
+  set it to null on memory-constrained devices.
+- **Threads:** leave `ParakeetConfig.Threads` at its default (4 at most): more threads was slower when measured.
+  Keep `Provider = "cpu"`: CoreML was slower and used far more memory.
+- **Bring your own downloader:** put each of `model.Files` in `store.GetModelDirectory(model)` (download
+  `model.GetDownloadUri(file)`), checking `SizeBytes` and `Sha256`.
+- **Credit NVIDIA**: the weights are CC-BY-4.0.
 
 When generating Whisper code:
 - **Use `Shiny.Speech.Whisper` / `AddWhisperSpeechToText` / `AddWhisperTranscriber`.** Never generate

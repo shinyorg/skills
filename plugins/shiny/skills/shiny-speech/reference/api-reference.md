@@ -10,6 +10,7 @@ dotnet add package Shiny.Speech.ElevenLabs       # Optional: ElevenLabs STT (Scr
 dotnet add package Shiny.Speech.Typecast         # Optional: Typecast TTS (TTS only)
 dotnet add package Shiny.Audio.Linux             # Required on Linux: audio capture/playback
 dotnet add package Shiny.Speech.Whisper          # Optional: offline on-device STT + file transcription, every OS (STT only)
+dotnet add package Shiny.Speech.Parakeet         # Optional: fast offline STT (NVIDIA Parakeet via sherpa-onnx), macOS/Windows/Linux/Android
 ```
 
 ## Namespaces
@@ -1310,3 +1311,90 @@ public class WhisperSpeechToTextProvider : ISpeechToTextProvider, IDisposable
 - API key must be valid and have available credits
 - Voice listing requires network access
 - Default voice ID (`21m00Tcm4TlvDq8ikWAM`) is the "Rachel" voice
+
+
+### Parakeet on-device (Shiny.Speech.Parakeet)
+
+```csharp
+using Shiny.Speech.Parakeet;
+
+public static class ParakeetSpeechServiceCollectionExtensions   // namespace Shiny
+{
+    // Config + IParakeetModelStore + ParakeetRecognizerCache + IParakeetTranscriber. No IAudioSource needed.
+    IServiceCollection AddParakeetTranscriber(this IServiceCollection services, ParakeetConfig? config = null);
+    // Everything above + ISpeechToTextService (live, split on pauses). Linux: AddLinuxAudio() first.
+    IServiceCollection AddParakeetSpeechToText(this IServiceCollection services, ParakeetConfig? config = null);
+    IServiceCollection AddParakeetSpeechToText(this IServiceCollection services, ParakeetModel model);
+}
+
+public enum ParakeetModel { TdtV3, TdtV2English }
+
+public record ParakeetConfig
+{
+    ParakeetModel Model { get; set; } = ParakeetModel.TdtV3;
+    string? ModelPath { get; set; }                 // a folder with encoder/decoder/joiner .int8.onnx + tokens.txt
+    string? ModelDirectory { get; set; }            // default ParakeetModelStore.DefaultModelDirectory (per OS, .../shiny.speech/parakeet)
+    bool AutoDownloadModel { get; set; } = true;
+    int? Threads { get; set; }                      // default min(ProcessorCount - 1, 4)
+    string Provider { get; set; } = "cpu";
+    TimeSpan? UnloadAfter { get; set; } = TimeSpan.FromMinutes(10);   // null = keep loaded
+    int SilenceRmsThreshold { get; set; } = 500;    // live only
+    int MinUtteranceDurationMs { get; set; } = 300;
+    int MaxUtteranceDurationMs { get; set; } = 60_000;
+    TimeSpan TranscriptionTimeout { get; set; } = TimeSpan.FromMinutes(5);
+}
+
+public sealed record ParakeetModelFile(string Name, long SizeBytes, string Sha256);
+public sealed record ParakeetModelInfo(ParakeetModel Model, string DisplayName, string FolderName, Uri BaseUri,
+    IReadOnlyList<ParakeetModelFile> Files, IReadOnlyList<string> Languages, string License)
+{
+    long SizeBytes { get; }
+    bool IsEnglishOnly { get; }
+    Uri GetDownloadUri(ParakeetModelFile file);
+    bool Supports(string twoLetterLanguage);
+}
+
+public static class ParakeetModels
+{
+    ParakeetModelInfo TdtV3 { get; }               // 25 European languages, ~670 MB
+    ParakeetModelInfo TdtV2English { get; }        // English only
+    IReadOnlyList<ParakeetModelInfo> All { get; }
+    ParakeetModelInfo Get(ParakeetModel model);
+    ParakeetModelInfo GetRecommended(bool englishOnly);
+    ParakeetModelInfo? ForLanguage(string twoLetterLanguage);   // null: no Parakeet model, use Whisper
+}
+
+public enum ParakeetModelState { Missing, Partial, Ready }
+public readonly record struct ParakeetDownloadProgress(long BytesDownloaded, long TotalBytes, string File) { double Fraction { get; } }
+
+public interface IParakeetModelStore
+{
+    string ModelDirectory { get; }
+    string GetModelDirectory(ParakeetModelInfo model);
+    string ConfiguredModelDirectory { get; }
+    ParakeetModelState GetState(ParakeetModelInfo model);
+    bool IsDownloaded(ParakeetModelInfo model);
+    IReadOnlyList<ParakeetModelInfo> GetDownloadedModels();
+    Task<string> DownloadAsync(ParakeetModelInfo model, IProgress<ParakeetDownloadProgress>? progress = null, CancellationToken ct = default);
+    Task<bool> VerifyAsync(ParakeetModelInfo model, CancellationToken ct = default);
+    bool Delete(ParakeetModelInfo model);
+    Task<string> ResolveAsync(IProgress<ParakeetDownloadProgress>? progress = null, CancellationToken ct = default);
+}
+
+public sealed class ParakeetRecognizerCache : IDisposable
+{
+    bool IsLoaded { get; }
+    Task PrepareAsync(IProgress<ParakeetDownloadProgress>? downloadProgress = null, CancellationToken ct = default);
+    void Unload();
+}
+
+public interface IParakeetTranscriber
+{
+    Task<ParakeetTranscription> TranscribeFileAsync(string path, CancellationToken ct = default);          // any PCM/float WAV
+    Task<ParakeetTranscription> TranscribeAsync(Stream wavStream, CancellationToken ct = default);
+    Task<ParakeetTranscription> TranscribeSamplesAsync(ReadOnlyMemory<float> samples, int sampleRate = 16000, CancellationToken ct = default);
+    Task<ParakeetTranscription> TranscribePcm16Async(ReadOnlyMemory<byte> pcm, int sampleRate, int channels = 1, CancellationToken ct = default);
+}
+
+public sealed record ParakeetTranscription(string Text, TimeSpan AudioDuration, TimeSpan ProcessingTime) { bool HasSpeech { get; } }
+```
