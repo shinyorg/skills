@@ -233,6 +233,12 @@ triggers:
   - nvidia parakeet
   - parakeet tdt
   - sherpa-onnx
+  - fluidaudio
+  - parakeet ios
+  - parakeet coreml
+  - parakeet ultra
+  - parakeet redux
+  - phonon-2
   - push to talk dictation
   - fast offline dictation
   - Shiny.Speech.Parakeet
@@ -249,6 +255,7 @@ triggers:
   - ParakeetRecognizerCache
   - ParakeetSpeechToTextProvider
   - ParakeetDownloadProgress
+  - ParakeetRuntime
   - AddWhisperSpeechToText
   - AddWhisperTranscriber
   - IWhisperTranscriber
@@ -319,7 +326,7 @@ Invoke this skill when the user wants to:
 - `Shiny.Speech.Typecast` — Typecast TTS provider (TTS only, via the `typecast-csharp` SDK)
 - `Shiny.Audio.Linux` — Linux audio backend (PulseAudio/PipeWire with ALSA fallback). Required on Linux; nothing else registers audio services there
 - `Shiny.Speech.Whisper` — On-device, offline STT and audio-file transcription via Whisper/whisper.cpp on macOS, Windows, Linux, iOS and Android, with a model catalog and downloader. STT only (there is no Whisper TTS)
-- `Shiny.Speech.Parakeet` — On-device, offline STT and transcription with NVIDIA Parakeet TDT through sherpa-onnx on macOS, Windows, Linux and Android (no iOS). Much faster than Whisper at the same accuracy (push-to-talk dictation); 25 European languages (v3) or English (v2). STT only
+- `Shiny.Speech.Parakeet` — On-device, offline STT and transcription with NVIDIA Parakeet TDT: sherpa-onnx on macOS, Windows, Linux and Android, Core ML on the Neural Engine on iOS and Mac Catalyst 17+. Much faster than Whisper at the same accuracy (push-to-talk dictation); 25 European languages (v3) or English (v2), plus Ultra / Redux / Phonon-2 on iOS. STT only
 - `Shiny.Speech.Linux.Whisper` — **removed**; replaced by `Shiny.Speech.Whisper`. When you see it (or `AddLinuxWhisperSpeechToText` / `using Shiny.Speech.Linux;`) in existing code, migrate it to `AddWhisperSpeechToText` / `using Shiny.Speech.Whisper;`
 
 **Namespace**: `Shiny.Speech`
@@ -378,7 +385,7 @@ dotnet add package Shiny.Audio.Linux
 dotnet add package Shiny.Speech.Azure          # or .OpenAI / .ElevenLabs / .Typecast
 # ...or run recognition offline on the device itself (STT only):
 dotnet add package Shiny.Speech.Whisper
-dotnet add package Shiny.Speech.Parakeet       # Optional: fast offline STT (Parakeet via sherpa-onnx): macOS, Windows, Linux, Android
+dotnet add package Shiny.Speech.Parakeet       # Optional: fast offline STT (Parakeet): macOS, Windows, Linux, Android, iOS/Mac Catalyst 17+
 ```
 
 ### 2. Configure in MauiProgram.cs (or Blazor Program.cs)
@@ -601,10 +608,11 @@ catalog size starting with the ggml header, so a partial file reads as not downl
 loaded.
 
 **Fast offline STT and push to talk (Parakeet)** — when the user wants dictation that feels instant (hold a key,
-talk, let go), or Whisper is too slow, use `Shiny.Speech.Parakeet`: NVIDIA Parakeet TDT 0.6B through sherpa-onnx,
-on macOS, Windows, Linux and Android (there is **no iOS** runtime). 34 s of speech decode in under a second on
-Apple silicon CPU. 25 European languages (`ParakeetModel.TdtV3`) or English only (`ParakeetModel.TdtV2English`);
-other languages need Whisper.
+talk, let go), or Whisper is too slow, use `Shiny.Speech.Parakeet`: NVIDIA Parakeet TDT 0.6B through sherpa-onnx
+on macOS, Windows, Linux and Android, and through Core ML on the Neural Engine (FluidAudio) on iOS and Mac Catalyst
+17+. 34 s of speech decode in under a second on Apple silicon CPU. 25 European languages (`ParakeetModel.TdtV3`) or
+English only (`ParakeetModel.TdtV2English`) everywhere; on iOS also `Ultra` (most accurate), `Redux` (smallest, iOS
+18+) and `Phonon2English` (fastest, iOS 18+). Other languages need Whisper.
 
 ```csharp
 using Shiny;
@@ -617,10 +625,10 @@ public class DictationViewModel(IParakeetModelStore store, ParakeetRecognizerCac
 {
     async Task Prepare(CancellationToken ct)
     {
-        var model = ParakeetModels.GetRecommended(englishOnly: false);   // ~670 MB, 4 files
+        var model = ParakeetModels.GetRecommended(englishOnly: false);   // ~670 MB (sherpa) or ~480 MB (Core ML on iOS)
         if (!store.IsDownloaded(model))
             await store.DownloadAsync(model, new Progress<ParakeetDownloadProgress>(p => this.Fraction = p.Fraction), ct);
-        await cache.PrepareAsync();                                    // load (~1 s) before the first key press
+        await cache.PrepareAsync();                                    // load before the first key press (~1 s; first Core ML load ~12 s)
     }
 
     // Key released: hand over the 16 kHz 16-bit PCM captured while it was held.
@@ -630,14 +638,20 @@ public class DictationViewModel(IParakeetModelStore store, ParakeetRecognizerCac
 ```
 
 When generating Parakeet code:
-- **Never target iOS** with it; suggest Whisper or the native recognizer there.
+- **iOS / Mac Catalyst need a 17.0 deployment target** (18.0 for `Redux` / `Phonon2English`). Nothing else to add:
+  the package links its native framework itself. Offer a model picker from `ParakeetModels.All` (it only lists what
+  the device runs); don't hard-code `Ultra` / `Redux` / `Phonon2English` in code shared with Android or desktop
+  (`ParakeetModels.Get` throws `PlatformNotSupportedException` there).
+- **First Core ML load compiles the model** (8–12 s for v3/v2/Ultra, about a minute for Phonon-2, about 7 minutes
+  for Redux): call `PrepareAsync()` early, with a busy indicator, not on the first key press. Don't default to Redux.
 - **Output already has punctuation and capitals**; don't add a punctuation pass.
 - **Memory:** about 2 GB while loaded; `ParakeetConfig.UnloadAfter` (default 10 min) lets it go when idle. Don't
   set it to null on memory-constrained devices.
 - **Threads:** leave `ParakeetConfig.Threads` at its default (4 at most): more threads was slower when measured.
-  Keep `Provider = "cpu"`: CoreML was slower and used far more memory.
-- **Bring your own downloader:** put each of `model.Files` in `store.GetModelDirectory(model)` (download
-  `model.GetDownloadUri(file)`), checking `SizeBytes` and `Sha256`.
+  Keep `Provider = "cpu"`: sherpa-onnx's CoreML provider was slower and used far more memory. Both settings are
+  sherpa-only; iOS runs the model's own Core ML build regardless.
+- **Bring your own downloader:** put each of `model.Files` in `store.GetModelDirectory(model)` at its path (Core ML
+  file names contain folders; download `model.GetDownloadUri(file)`), checking `SizeBytes` and `Sha256`.
 - **Credit NVIDIA**: the weights are CC-BY-4.0.
 
 When generating Whisper code:
