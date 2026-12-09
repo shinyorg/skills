@@ -6,7 +6,17 @@ Everything is in `namespace Shiny.UniversalHubs` (wire-level types in `Shiny.Uni
 
 ```csharp
 [AttributeUsage(AttributeTargets.Interface)]
-public sealed class UniversalHubContractAttribute : Attribute;
+public sealed class UniversalHubContractAttribute : Attribute { public string? ProxyName { get; set; } }
+
+// members: methods (Task, Task<T>, IAsyncEnumerable<T>), events (Action / Action<T1..T4>, host -> client pushes) and
+// client calls - get/set delegate properties returning Task / Task<T>, optional trailing CancellationToken:
+//     Func<string, Task<bool>> Confirm { get; set; }   client: client.Hub.Confirm = q => ...;
+//                                                     host:   bool ok = await Clients.Caller.Confirm("?");
+
+[AttributeUsage(AttributeTargets.Interface)]
+public sealed class ExportHubContractAttribute : Attribute { public string? Namespace { get; set; } }
+// + <UniversalHubsContractsOutputPath>dir</UniversalHubsContractsOutputPath> in the project: each build writes
+//   {Namespace}.{Contract}.Contract.g.cs (interface, data types, {Name}ContractJsonContext) there
 
 public abstract class UniversalHub<TContract> where TContract : class
 {
@@ -24,6 +34,7 @@ public sealed class HubCallerContext
 {
     public string ConnectionId { get; }
     public HubConnectedClient Client { get; }
+    public string? UserId { get; }                                      // = Client.UserId
     public IDictionary<string, object> Items { get; }
     public CancellationToken ConnectionAborted { get; }
     public void Abort(string? reason = null);                          // after the current reply
@@ -32,7 +43,9 @@ public sealed class HubCallerContext
 public sealed record HubConnection(string Id, IHubTransport? Transport, HubConnectedClient Client)
 {
     public IDictionary<string, object> Properties { get; }             // = Client.Items
-    public T? Get<T>() where T : class;                                // transport context by type
+    public string? UserId { get; }                                     // = Client.UserId
+    public IReadOnlyDictionary<string, string> HostProperties { get; } // = Client.HostProperties
+    public T? Get<T>() where T : class;                                // transport context by type (HttpContext, ClaimsPrincipal, IPeripheral...)
     public static HubConnection From(HubConnectedClient client);
 }
 
@@ -41,7 +54,9 @@ public sealed class HubConnectedClient
     public string Id { get; }
     public string? Name { get; }
     public string? AppVersion { get; }
-    public IReadOnlyDictionary<string, string> Properties { get; }     // from the handshake
+    public string? UserId { get; }                                     // UniversalServerOptions.GetUserId, set once at connect
+    public IReadOnlyDictionary<string, string> Properties { get; }     // from the handshake - the client's word
+    public IReadOnlyDictionary<string, string> HostProperties { get; } // attached by the host app at accept (AcceptAsync) - trusted, never on the wire
     public int Mtu { get; }                                            // BLE only
     public DateTimeOffset ConnectedAt { get; }
     public ConcurrentDictionary<string, object> Items { get; }
@@ -57,7 +72,10 @@ public interface IHubClients<T>
     T Group(string groupName);
     T Groups(params IEnumerable<string> groupNames);
     T GroupExcept(string groupName, params IEnumerable<string> excludedConnectionIds);
+    T User(string userId);                                             // every connection of the user, case-sensitive
+    T Users(params IEnumerable<string> userIds);
 }
+// HubPush<TContract>: generated extensions per event (push) and per client call (Task / Task<T>, exactly one recipient)
 public interface IHubCallerClients<T> : IHubClients<T> { T Caller { get; } T Others { get; } T OthersInGroup(string groupName); }
 
 public interface IGroupManager
@@ -78,6 +96,8 @@ public interface IHubContext<THub> where THub : class
     event EventHandler<HubClientDisconnectedEventArgs>? ClientDisconnected;
     event EventHandler<HubClientRenamedEventArgs>? ClientRenamed;
     Task Disconnect(string connectionId, string? reason = null);
+    Task<int> DisconnectUser(string userId, string? reason = null);    // every connection of the user
+    Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null);   // every connection it picks, held ones too (revoke a device); default-implemented for other implementations
     event EventHandler<HubMediaChannelEventArgs>? MediaChannelOpened;
     IHubMediaChannel? GetMediaChannel(string connectionId);
     // generated: context.Clients => IHubClients<HubPush<TContract>>
@@ -99,6 +119,8 @@ public sealed class UniversalServerBuilder
     public UniversalServerBuilder AddHub<THub>(string name, Action<UniversalHubBuilder> configure) where THub : class;
     public UniversalServerBuilder AllowDynamicHubs(Action<DynamicHubOptions>? configure = null);
     public UniversalServerBuilder AddTransport<TTransport>() where TTransport : class, IHubTransport;
+    public UniversalServerBuilder Accept(Func<HubAcceptContext, CancellationToken, ValueTask<HubAcceptResult>> accept);   // one per server
+    public UniversalServerBuilder Accept<TAcceptor>() where TAcceptor : class, IHubAcceptor;                            // from DI
     // transport packages: .BluetoothLE(o => ...), .Http(o => ...), .HttpServer(http => ...), .Multipeer(type, o => ...), .Nearby(id, o => ...)
 }
 
@@ -109,7 +131,7 @@ public sealed class UniversalHubBuilder
     public UniversalHubBuilder ValidateClient(Func<HandshakeInfo, string?> validate);
     public UniversalHubBuilder Serializer(IHubSerializer serializer);
     public UniversalHubBuilder UseTransport<TTransport>(object? settings = null) where TTransport : class, IHubTransport;
-    // transport packages: .UseBluetoothLE(service, characteristic, advertise), .UseHttp(type, allowTunnel), .UseMultipeer(), .UseNearby()
+    // transport packages: .UseBluetoothLE(service, characteristic, advertise), .UseHttp(type, allowTunnel, serverSentEvents), .UseHttpSse(type, allowTunnel), .UseMultipeer(), .UseNearby()
 }
 
 public class UniversalServerOptions
@@ -118,6 +140,9 @@ public class UniversalServerOptions
     public string HostId { get; set; }                                   // new Guid per launch unless set; this app's clients leave it out of DiscoverAll
     public TimeSpan ResumeWindow { get; set; } = 30s;                    // zero turns holding off
     public int ResumeBufferSize { get; set; } = 128;
+    public Func<HubConnection, string?>? GetUserId { get; set; }        // default: authenticated ClaimsPrincipal name (HTTP), else null; throw to refuse
+    public TimeSpan ClientCallTimeout { get; set; } = 30s;              // client calls -> TimeoutException; <= 0 waits while connected
+    public TimeSpan AcceptTimeout { get; set; } = 30s;                  // the acceptor's limit, then refused; <= 0 waits
     public Func<UniversalHubFileRequest, bool>? AuthorizeFile { get; set; }
     public HubFileTransferOptions? FileTransfers { get; }
     public UniversalServerOptions EnableFileTransfers(string rootDirectory, Action<HubFileTransferOptions>? configure = null);
@@ -134,6 +159,30 @@ public class HubFileTransferOptions(string rootDirectory)
     public long? MaxUploadSize { get; set; }
 }
 public sealed record UniversalHubFileRequest(HubTransferDirection Direction, string FileName, long? Size, HubConnectedClient? Client);
+
+// who gets in: called by every transport before a hub session exists
+public interface IHubAcceptor
+{
+    ValueTask<HubAcceptResult> AcceptAsync(HubAcceptContext context, CancellationToken cancellationToken);
+}
+public sealed record HubAcceptContext(IHubTransport Transport, string RemoteId)
+{
+    public IHubBinding? Hub { get; init; }                               // null when the transport doesn't know yet (Nearby)
+    public string? HubName { get; init; }
+    public string? RemoteName { get; init; }
+    public IReadOnlyDictionary<string, string>? Properties { get; init; } // the client's handshake properties - BLE only
+    public object? Evidence { get; init; }                               // ctx.HttpContext() / .Multipeer() / .Nearby() / .BluetoothLE()
+    public T? Get<T>() where T : class;
+}
+public sealed record HubAcceptResult
+{
+    public static HubAcceptResult Accepted { get; }
+    public static HubAcceptResult Accept(IReadOnlyDictionary<string, string>? hostProperties = null);   // -> HubConnectedClient.HostProperties
+    public static HubAcceptResult Reject(string reason);                 // HTTP 403
+    public static HubAcceptResult Unauthenticated(string reason);        // HTTP 401
+    public bool IsAccepted { get; } public string? Reason { get; } public bool IsUnauthenticated { get; }
+    public IReadOnlyDictionary<string, string>? HostProperties { get; }
+}
 ```
 
 ## Host at runtime
@@ -157,6 +206,7 @@ public interface IUniversalHubHost
     Task Rename(string? localName, CancellationToken cancellationToken = default);
     event EventHandler<HubFileTransferredEventArgs>? FileTransferred;
     event EventHandler<HubFileProgressEventArgs>? FileTransferProgress;
+    Task<HubAcceptResult> Accept(HubAcceptContext context, CancellationToken cancellationToken = default);   // the app's acceptor, for a custom transport
 }
 
 // UniversalHubHostExtensions
@@ -407,6 +457,9 @@ public sealed class BleClientTransport : IHubClientTransport;
 public sealed record BleHubEndpoint(IPeripheral Peripheral, string? Name, int Rssi) : HubEndpoint { public string Id { get; } public override int? SignalStrength => Rssi; }
 public interface IBleFileHandler { Task Handle(BleFileRequest request, CancellationToken cancellationToken); }   // take over L2CAP files
 connection.Peripheral(); client.Peripheral();                     // Shiny.BluetoothLE.Hosting.IPeripheral
+// the acceptor's evidence (asked at each hub handshake, GATT and L2CAP link): Bonded is Android-only (null on Apple);
+// Encrypted is true only for an Android L2CAP link with SecureL2CapLink, null otherwise
+public sealed record BleAcceptEvidence(string CentralId, IPeripheral? Central, bool L2CapLink, bool? Bonded, bool? Encrypted);   // ctx.BluetoothLE()
 ```
 
 UUIDs: 128-bit, or 16-bit (`"180D"`) / 32-bit (`"ABCD1234"`) expanded onto `0000xxxx-0000-1000-8000-00805f9b34fb`.
@@ -416,11 +469,15 @@ Advertisement budget: 31 bytes = 3 (flags) + per UUID size in use (2 + n × 2 / 
 ## HTTP (`Shiny.UniversalHubs.Http`)
 
 ```csharp
-hub.UseHttp(string? mdnsServiceType = null, bool allowTunnel = false);
-server.Http(Action<HttpTransportOptions> configure);
+hub.UseHttp(string? mdnsServiceType = null, bool allowTunnel = false, bool serverSentEvents = false);   // WebSocket (+ SSE)
+hub.UseHttpSse(string? mdnsServiceType = null, bool allowTunnel = false);                                // SSE + POST only
+server.Http(Action<HttpTransportOptions> configure);                 // both HTTP transports share it
 server.HttpServer(Action<ShinyHttpServerBuilder> configure);
-options.UseHttp(string? mdnsServiceType = null, Action<HttpClientTransportOptions>? configure = null);   // client
-definition.UseHttp(string? mdnsServiceType = null, bool allowTunnel = false);                             // dynamic hub
+server.HttpSse();                                                    // SSE for dynamic hubs
+options.UseHttp(string? mdnsServiceType = null, Action<HttpClientTransportOptions>? configure = null);      // client, WebSocket
+options.UseHttpSse(string? mdnsServiceType = null, Action<HttpClientTransportOptions>? configure = null);   // client, SSE
+definition.UseHttp(string? mdnsServiceType = null, bool allowTunnel = false);                               // dynamic hub
+definition.UseHttpSse(string? mdnsServiceType = null, bool allowTunnel = false);
 
 public class HttpTransportOptions
 {
@@ -428,6 +485,7 @@ public class HttpTransportOptions
     public bool Advertise { get; set; } = true;                 // mDNS
     public string ServiceType { get; set; } = "_shinyhub._tcp";
     public bool ManageHttpServer { get; set; } = true;
+    public bool ExternalServer { get; set; }                    // the app's own HttpServer + AcceptAsync: no server, routes or mDNS here
     public IList<string> DynamicServiceTypes { get; }
 }
 public sealed class HttpClientTransportOptions
@@ -437,13 +495,26 @@ public sealed class HttpClientTransportOptions
     public TimeSpan RediscoverTimeout { get; set; } = 3s;
     public Func<HttpMessageHandler>? MessageHandlerFactory { get; set; }
     public int MaxMessageSize { get; set; } = 4 MB;            // largest WebSocket message taken from a host
+    public bool FallbackToServerSentEvents { get; set; }        // UseHttp: also register SSE, tried after the WebSocket
 }
+public sealed record HttpHubSettings(string? ServiceType, bool AllowTunnel);
+public sealed record HttpSseHubSettings(string? ServiceType, bool AllowTunnel);
 
-public sealed class HttpHostTransport : IDynamicHubTransport;       // DisplayName "HTTP", ListenUrls
+public sealed class HttpHostTransport : IDynamicHubTransport       // DisplayName "HTTP", ListenUrls (empty with ExternalServer)
+{
+    // a hub's WebSocket from a request on the app's own server, after the app's checks: 404 unknown hub, 400 not an upgrade;
+    // properties -> HubConnectedClient.HostProperties (ValidateClient sees HandshakeInfo.HostProperties). Lasts as long as the socket.
+    // the acceptor runs first (403/401 before the upgrade); properties win over the acceptor's HostProperties on a key clash
+    public Task AcceptAsync(HttpContext context, string hubName, IReadOnlyDictionary<string, string>? properties = null, CancellationToken cancellationToken = default);
+}
 public sealed class HttpClientTransport : IHubClientTransport;
+public sealed class HttpSseHostTransport : IDynamicHubTransport;    // DisplayName "HTTP (SSE)"; GET {BasePath}/{hub}/sse, POST/DELETE .../sse/{line}
+public sealed class HttpSseClientTransport : IHubClientTransport;
 public sealed record HttpHubEndpoint(DiscoveredHttpServer Server) : HubEndpoint;
-public static class HttpHubHost { public static HubHostInfo FromUrl(Uri serverUrl, string basePath = "/hubs"); }
-connection.HttpContext();                                         // the WebSocket's request
+public static class HttpHubHost { public static HubHostInfo FromUrl(Uri serverUrl, string basePath = "/hubs"); }   // the only way in from Blazor WebAssembly (no mDNS in a browser)
+connection.HttpContext();                                         // the WebSocket's (or event stream's) request
+acceptContext.HttpContext();                                      // the request that wants in, before its upgrade
+connection.Get<ClaimsPrincipal>();                                // its User - the default UserId
 ```
 
 ## Multipeer and Nearby
@@ -454,12 +525,17 @@ options.UseMultipeer(string serviceType, Action<MultipeerClientOptions>? configu
 public sealed class MultipeerHostTransport; public sealed class MultipeerClientTransport;
 public sealed record MultipeerHubEndpoint(string DisplayName, IReadOnlyDictionary<string, string> Info) : HubEndpoint;
 public sealed record MultipeerPeer(string DisplayName);   connection.MultipeerPeer();
+// MultipeerHostOptions: DisplayName, VerifyCertificates (decide in MCSession's certificate check), SecurityIdentity ([SecIdentity, SecCertificate...])
+// MultipeerClientOptions: InviteTimeout, DisplayName, InvitationContext (bytes for the host's acceptor), SecurityIdentity
+public sealed record MultipeerAcceptEvidence(string DisplayName, byte[]? Context, IReadOnlyList<byte[]>? CertificateChain);   // ctx.Multipeer()
 
 server.Nearby(string serviceId, Action<NearbyHostOptions>? configure = null);  hub.UseNearby();
 options.UseNearby(string serviceId, Action<NearbyClientOptions>? configure = null);
 public sealed class NearbyHostTransport; public sealed class NearbyClientTransport;
 public sealed record NearbyHubEndpoint(string EndpointName) : HubEndpoint;
 public sealed record NearbyPeer(string EndpointName);     connection.NearbyPeer();
+// per device, before its connection is accepted (or its first hub session over one this device made); ctx.Hub is null
+public sealed record NearbyAcceptEvidence(string EndpointId, string EndpointName, string? AuthenticationDigits, byte[]? RawAuthenticationToken, bool Incoming);   // ctx.Nearby()
 NearbyProtocol.BonjourServices(serviceId);                // for NSBonjourServices
 ```
 
@@ -490,8 +566,10 @@ public interface IDynamicHub
     Task Stop(string? reason = null);
     IReadOnlyList<HubConnection> Connections { get; }
     IGroupManager Groups { get; }
-    IHubClients<DynamicHubPush> Clients { get; }        // .Send(eventName, serializedArguments)
+    IHubClients<DynamicHubPush> Clients { get; }        // .Send(eventName, serializedArguments), .Call(name, serializedArguments) -> serialized answer
     Task Disconnect(string connectionId, string? reason = null);
+    Task<int> DisconnectUser(string userId, string? reason = null);
+    Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null);
 }
 public interface IDynamicHubHandler
 {
@@ -510,6 +588,7 @@ public interface IDynamicHubCalls
     Task<ReadOnlyMemory<byte>> Invoke(string method, IReadOnlyList<ReadOnlyMemory<byte>> arguments, CancellationToken cancellationToken = default);
     IAsyncEnumerable<ReadOnlyMemory<byte>> Stream(string method, IReadOnlyList<ReadOnlyMemory<byte>> arguments, CancellationToken cancellationToken = default);
     event Action<string, IReadOnlyList<ReadOnlyMemory<byte>>>? Pushed;
+    Func<string, IReadOnlyList<ReadOnlyMemory<byte>>, CancellationToken, Task<ReadOnlyMemory<byte>>>? CallHandler { get; set; }   // answers client calls
 }
 ```
 
@@ -524,5 +603,7 @@ public class HubProtocolOptions { int MaxPayloadSize = 256 KB; TimeSpan Reassemb
 
 FrameCodec.ProtocolVersion = 2;        // BLE frames
 PeerProtocol.Version = 2;              // the session over HTTP, Multipeer, Nearby
-UniversalHubProtocol.Version = 3;      // HTTP routes and mDNS TXT keys (proto, hostId, name, path, hubs)
+UniversalHubProtocol.Version = 3;      // HTTP routes and mDNS TXT keys (proto, hostId, name, path, hubs, sse)
+// additive, no version bump: handshake ClientCalls flag; PeerMessageKind ClientCallResult 0x16, ClientCallError 0x17,
+// ClientCall 0x32, ClientCallCancel 0x33; FrameKind ClientCallResult 0x17, ClientCallError 0x18, ClientCall 0x32, ClientCallCancel 0x33
 ```
