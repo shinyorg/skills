@@ -10,7 +10,7 @@ dotnet add package Shiny.Speech.ElevenLabs       # Optional: ElevenLabs STT (Scr
 dotnet add package Shiny.Speech.Typecast         # Optional: Typecast TTS (TTS only)
 dotnet add package Shiny.Audio.Linux             # Required on Linux: audio capture/playback
 dotnet add package Shiny.Speech.Whisper          # Optional: offline on-device STT + file transcription, every OS (STT only)
-dotnet add package Shiny.Speech.Parakeet         # Optional: fast offline STT (NVIDIA Parakeet via sherpa-onnx), macOS/Windows/Linux/Android
+dotnet add package Shiny.Speech.Parakeet         # Optional: fast offline STT (NVIDIA Parakeet): sherpa-onnx on macOS/Windows/Linux/Android, Core ML on iOS/Mac Catalyst 17+
 ```
 
 ## Namespaces
@@ -1327,16 +1327,17 @@ public static class ParakeetSpeechServiceCollectionExtensions   // namespace Shi
     IServiceCollection AddParakeetSpeechToText(this IServiceCollection services, ParakeetModel model);
 }
 
-public enum ParakeetModel { TdtV3, TdtV2English }
+public enum ParakeetModel { TdtV3, TdtV2English, Ultra, Redux, Phonon2English }   // Ultra/Redux/Phonon2English: iOS + Mac Catalyst only
+public enum ParakeetRuntime { SherpaOnnx, CoreML }
 
 public record ParakeetConfig
 {
     ParakeetModel Model { get; set; } = ParakeetModel.TdtV3;
-    string? ModelPath { get; set; }                 // a folder with encoder/decoder/joiner .int8.onnx + tokens.txt
+    string? ModelPath { get; set; }                 // own folder: sherpa .int8.onnx files + tokens.txt, or (iOS) Model's RequiredEntries
     string? ModelDirectory { get; set; }            // default ParakeetModelStore.DefaultModelDirectory (per OS, .../shiny.speech/parakeet)
     bool AutoDownloadModel { get; set; } = true;
-    int? Threads { get; set; }                      // default min(ProcessorCount - 1, 4)
-    string Provider { get; set; } = "cpu";
+    int? Threads { get; set; }                      // sherpa-onnx only; default min(ProcessorCount - 1, 4)
+    string Provider { get; set; } = "cpu";          // sherpa-onnx only
     TimeSpan? UnloadAfter { get; set; } = TimeSpan.FromMinutes(10);   // null = keep loaded
     int SilenceRmsThreshold { get; set; } = 500;    // live only
     int MinUtteranceDurationMs { get; set; } = 300;
@@ -1344,7 +1345,7 @@ public record ParakeetConfig
     TimeSpan TranscriptionTimeout { get; set; } = TimeSpan.FromMinutes(5);
 }
 
-public sealed record ParakeetModelFile(string Name, long SizeBytes, string Sha256);
+public sealed record ParakeetModelFile(string Name, long SizeBytes, string Sha256);   // Name may hold folders: "Encoder.mlmodelc/weights/weight.bin"
 public sealed record ParakeetModelInfo(ParakeetModel Model, string DisplayName, string FolderName, Uri BaseUri,
     IReadOnlyList<ParakeetModelFile> Files, IReadOnlyList<string> Languages, string License)
 {
@@ -1352,14 +1353,21 @@ public sealed record ParakeetModelInfo(ParakeetModel Model, string DisplayName, 
     bool IsEnglishOnly { get; }
     Uri GetDownloadUri(ParakeetModelFile file);
     bool Supports(string twoLetterLanguage);
+    ParakeetRuntime Runtime { get; init; }
+    int MinimumIosVersion { get; init; }            // 17, or 18 for Redux / Phonon-2; 0 for sherpa-onnx
+    bool IsSupported { get; }                       // this platform's runtime and a new enough OS
+    IReadOnlyList<string> RequiredEntries { get; }  // top-level files/folders the model's folder holds
 }
 
 public static class ParakeetModels
 {
-    ParakeetModelInfo TdtV3 { get; }               // 25 European languages, ~670 MB
-    ParakeetModelInfo TdtV2English { get; }        // English only
-    IReadOnlyList<ParakeetModelInfo> All { get; }
-    ParakeetModelInfo Get(ParakeetModel model);
+    ParakeetModelInfo TdtV3 { get; }               // 25 European languages: sherpa ~670 MB, or Core ML ~480 MB on iOS/Mac Catalyst
+    ParakeetModelInfo TdtV2English { get; }        // English only: sherpa ~660 MB, or Core ML ~465 MB
+    ParakeetModelInfo Ultra { get; }               // iOS/Mac Catalyst: more accurate than v3, 25 languages, ~630 MB
+    ParakeetModelInfo Redux { get; }               // iOS/Mac Catalyst 18+: smallest, ~220 MB, slow first load
+    ParakeetModelInfo Phonon2English { get; }      // iOS/Mac Catalyst 18+: English, fastest, ~380 MB
+    IReadOnlyList<ParakeetModelInfo> All { get; }  // only what this device runs
+    ParakeetModelInfo Get(ParakeetModel model);    // PlatformNotSupportedException for a Core ML-only model off Apple
     ParakeetModelInfo GetRecommended(bool englishOnly);
     ParakeetModelInfo? ForLanguage(string twoLetterLanguage);   // null: no Parakeet model, use Whisper
 }
