@@ -1,6 +1,6 @@
 ---
 name: shiny-universal-hubs
-description: Generate code using Shiny.UniversalHubs - SignalR style hubs between nearby devices over any transport (Bluetooth LE, HTTP/WebSocket with mDNS and tunnels, Apple MultipeerConnectivity, Google Nearby Connections, or your own), with a source generated client proxy, typed pushes, groups, streaming, per hub transports, serializers and BLE services, transport priority and runtime enable/disable, resume, file transfers, media channels (live audio/video packet pipes) and dynamic hubs
+description: Generate code using Shiny.UniversalHubs - SignalR style hubs between nearby devices over any transport (Bluetooth LE, HTTP over WebSockets or Server-Sent Events + POST with mDNS and tunnels, Apple MultipeerConnectivity, Google Nearby Connections, or your own), with a source generated client proxy, typed pushes, client calls (the host awaits a client's answer), users, groups, streaming, contract export, per hub transports, serializers and BLE services, transport priority and runtime enable/disable, resume, file transfers, media channels (live audio/video packet pipes) and dynamic hubs
 auto_invoke: true
 triggers:
   - universal hubs
@@ -36,6 +36,59 @@ triggers:
   - UseHttp
   - UseMultipeer
   - UseNearby
+  - UseHttpSse
+  - HttpSseHostTransport
+  - HttpSseClientTransport
+  - HttpSseHubSettings
+  - FallbackToServerSentEvents
+  - serverSentEvents
+  - hub without websockets
+  - server-sent events hub
+  - sse hub
+  - websocket fallback
+  - switchboard replacement
+  - client calls
+  - client results
+  - host calls client
+  - ClientCallTimeout
+  - DynamicHubPush.Call
+  - CallHandler
+  - Clients.User
+  - Clients.Users
+  - GetUserId
+  - UserId
+  - DisconnectUser
+  - AcceptAsync
+  - HttpHostTransport.AcceptAsync
+  - ExternalServer
+  - HostProperties
+  - hub on my own HttpServer
+  - mount hub on existing server
+  - revoke device hub connection
+  - hub client in Blazor WebAssembly
+  - IHubAcceptor
+  - HubAcceptContext
+  - HubAcceptResult
+  - server.Accept
+  - AcceptTimeout
+  - accept or reject hub client
+  - hub authentication
+  - authenticate before connect
+  - Nearby authentication digits
+  - Multipeer invitation context
+  - Multipeer certificate verification
+  - VerifyCertificates
+  - InvitationContext
+  - BleAcceptEvidence
+  - NearbyAcceptEvidence
+  - MultipeerAcceptEvidence
+  - BLE bonded central
+  - browser hub client
+  - hub users
+  - ExportHubContract
+  - ExportHubContractAttribute
+  - UniversalHubsContractsOutputPath
+  - contract export
   - UseTransport
   - AddTransport
   - IUniversalHubHost
@@ -148,6 +201,8 @@ triggers:
   - SUH007
   - SUH008
   - SUH009
+  - SUH010
+  - SUH011
   - MaxMessageSize
 ---
 
@@ -172,7 +227,7 @@ full API.
 |---|---|
 | `Shiny.UniversalHubs` | hubs, host, client, transport seams, protocols, source generator (net11.0) |
 | `Shiny.UniversalHubs.BluetoothLE` | `UseBluetoothLE` - GATT characteristics, L2CAP files and media; registers platform BLE stacks |
-| `Shiny.UniversalHubs.Http` | `UseHttp` - a WebSocket per hub connection on Shiny.Net.HttpServer, mDNS, tunnels |
+| `Shiny.UniversalHubs.Http` | `UseHttp` - a WebSocket per hub connection on Shiny.Net.HttpServer, mDNS, tunnels; `UseHttpSse` - the same over Server-Sent Events + POSTs (no WebSockets). Replaces the HttpServer Switchboard |
 | `Shiny.UniversalHubs.Multipeer` | `UseMultipeer` - Apple only (iOS, Mac Catalyst, macOS) |
 | `Shiny.UniversalHubs.Nearby` | `UseNearby` - Android, iOS, macOS |
 
@@ -187,6 +242,7 @@ public interface IGameHub
     Task<bool> Move(int cell);                                   // Task or Task<T>, optional trailing CancellationToken
     IAsyncEnumerable<Score> Scores(CancellationToken ct);        // streaming
     event Action<GameState> StateChanged;                        // host -> client push (Action / Action<...>)
+    Func<string, Task<bool>> Confirm { get; set; }               // client call: host asks, client answers
 }
 
 public class GameHub(IGameStore store) : UniversalHub<IGameHub>   // new instance + DI scope per call
@@ -209,7 +265,74 @@ public class GameHub(IGameStore store) : UniversalHub<IGameHub>   // new instanc
 - Keep state in singletons or `Context.Items` - hub instances don't live between calls.
 - Outside a hub: inject `IHubContext<GameHub>` (`Clients`, `Groups`, `ConnectedClients`, `Disconnect`, `Start`, `Stop`,
   `ClientConnected/Disconnected`, `MediaChannelOpened`).
-- Method and event names travel on the wire - renaming one breaks deployed clients.
+- Method, event and client call names travel on the wire - renaming one breaks deployed clients.
+
+### Client calls (host -> client with an answer)
+
+- A get/set delegate property returning `Task` / `Task<T>` (optional trailing `CancellationToken`). Client:
+  `client.Hub.Confirm = async q => ...;`. Host: `bool ok = await this.Clients.Caller.Confirm("Resign?");` (also
+  `Client(id)`, a user with one connection, `IHubContext.Clients...`).
+- Exactly one recipient, else `InvalidOperationException`. Arrives after earlier pushes. Handler throws / not set ->
+  `HubRemoteException` on the host; `UniversalServerOptions.ClientCallTimeout` (30 s) -> `TimeoutException` and the
+  handler's token is cancelled; link drop -> `HubDisconnectedException` (never replayed on resume). Clients older than
+  client calls aren't called (`HubException`). Every transport.
+- Dynamic hubs: `DynamicHubPush.Call(name, args)` / `IDynamicHubCalls.CallHandler`.
+
+### Users
+
+- `server.Configure(o => o.GetUserId = c => ...)` runs once per connection (before `OnConnectedAsync`); default = the
+  authenticated `ClaimsPrincipal` name (HTTP request user, both HTTP transports), null on BLE/Multipeer/Nearby - derive it
+  there from `c.Client.Properties` (handshake properties). Throwing refuses the client.
+- `Clients.User(id)`, `Clients.Users(a, b)` (case-sensitive, every transport), `Context.UserId`,
+  `HubConnection.UserId`, `HubConnectedClient.UserId`, `IHubContext.DisconnectUser(id, reason)` (returns the count).
+- `IHubContext.Disconnect(c => ..., reason)` closes every connection a predicate picks (returns the count).
+
+### Who gets in (accept / authentication)
+
+One acceptor per server, called by every transport **before a hub session exists**, with what that transport can vouch
+for. Accept with the identity the app decided on (becomes `HostProperties`) or refuse:
+
+```csharp
+server
+    .Configure(o => o.GetUserId = c => c.HostProperties.GetValueOrDefault("device"))
+    .Accept(async (ctx, ct) => ctx switch
+    {
+        _ when ctx.HttpContext() is { } http => Auth(http) is { } id ? HubAcceptResult.Accept(new Dictionary<string, string> { ["device"] = id }) : HubAcceptResult.Unauthenticated("Sign in"),
+        _ when ctx.Nearby() is { } nb => await ConfirmDigits(nb.AuthenticationDigits, ct) ? HubAcceptResult.Accept() : HubAcceptResult.Reject("Declined"),
+        _ when ctx.Multipeer() is { } mc => Paired(mc.Context) ? HubAcceptResult.Accept() : HubAcceptResult.Reject("Unpaired"),
+        _ when ctx.BluetoothLE() is { Bonded: false } => HubAcceptResult.Reject("Pair first"),
+        _ => HubAcceptResult.Accept()
+    });
+// or server.Accept<MyAcceptor>() - an IHubAcceptor from DI: ValueTask<HubAcceptResult> AcceptAsync(HubAcceptContext, CancellationToken)
+```
+
+- `HubAcceptContext(Transport, RemoteId)` + `Hub` (IHubBinding, null when unknown - always on Nearby), `HubName`,
+  `RemoteName`, `Properties` (the client's handshake properties - BLE only, the others decide before the handshake),
+  `Evidence` / `Get<T>()`. `HubAcceptResult.Accept(hostProperties?)`, `.Reject(reason)` (HTTP 403),
+  `.Unauthenticated(reason)` (HTTP 401), `.Accepted`.
+- Where each decides: **HTTP/SSE** on the request before the upgrade, also for `AcceptAsync` (404 → acceptor → 400;
+  AcceptAsync's own properties win over the acceptor's on a key clash); evidence `ctx.HttpContext()` (headers,
+  `Connection.ClientCertificate`, remote address). **Multipeer** before the invitation is answered (the client's
+  invitation names the hub); `ctx.Multipeer()`: `DisplayName`, `Context` (`MultipeerClientOptions.InvitationContext`),
+  `CertificateChain` (DER; only with `MultipeerHostOptions.VerifyCertificates`, which decides in MCSession's certificate
+  check; empty = none presented; `SecurityIdentity` = [SecIdentity, SecCertificate...] on either side). **Nearby** per
+  device, before its connection is accepted (or its first hub session over a connection this device made; asked again
+  once its sessions here have all closed); `ctx.Nearby()`: `EndpointId`, `EndpointName`, `AuthenticationDigits`,
+  `RawAuthenticationToken` (Android), `Incoming`. **BLE** at each hub handshake (GATT and the L2CAP link);
+  `ctx.BluetoothLE()`: `CentralId`, `Central`, `L2CapLink`, `Bonded` (Android only, else null), `Encrypted` (true only
+  for an Android L2CAP link with `SecureL2CapLink`, else null).
+- Waits up to `UniversalServerOptions.AcceptTimeout` (30 s) - then, or on an exception, refused ("Not accepted in time" /
+  "Not accepted"). A resume asks again but keeps the first HostProperties. `ValidateClient` still runs after.
+- Revoke: refuse in the acceptor, then `hubContext.Disconnect(c => c.HostProperties.GetValueOrDefault("device") == id)`.
+- No acceptor: nothing changes. Custom transports ask `IUniversalHubHost.Accept(context, ct)` before a session and put
+  `HostProperties` on `HandshakeInfo`.
+
+### Contract export (no shared assembly)
+
+`[UniversalHubContract, ExportHubContract(Namespace = "X.Contracts")]` + `<UniversalHubsContractsOutputPath>` in the
+project: each build writes `{Namespace}.{Contract}.Contract.g.cs` (interface, the project's records/classes/structs/enums
+it uses, `{Name}ContractJsonContext`) there. The client compiles it and gets its proxy. SUH011 warns about types it can't
+copy (generic, nested, abstract, base class, name clash).
 
 ## Host
 
@@ -259,7 +382,25 @@ Rules:
   DynamicServiceTypes)`; `server.HttpServer(http => ...)` for the server itself (e.g. `AddQuickTunnel()`).
 - WebSocket at `{BasePath}/{hub name}`; the peer-link session inside carries calls, pushes, resume, files and media.
 - Through a tunnel, a hub without `allowTunnel` is 404. Authenticate with `connection.HttpContext()?.User`.
+- **Without WebSockets** (proxies/firewalls that block upgrades): `hub.UseHttpSse(type, allowTunnel)` or
+  `hub.UseHttp(type, serverSentEvents: true)` for both; client `o.UseHttpSse(type)` or
+  `o.UseHttp(type, h => h.FallbackToServerSentEvents = true)` (SSE after the WebSocket fails). `GET {BasePath}/{hub}/sse`
+  streams frames, `POST .../sse/{line}` sends them (each through the server's middleware/auth; another user -> 403).
+  Same HttpServer and mDNS advertisement (TXT `sse=`), connection ids `sse:`. `HttpSseHostTransport` /
+  `HttpSseClientTransport` are their own types (priority, Prefer, Disable). `server.HttpSse()` for dynamic hubs.
 - Clients reach a known address with `HttpHubHost.FromUrl(uri)`.
+- **On the app's own HttpServer** (one it builds/rebuilds, its own auth and Origin checks): `server.Http(o => o.ExternalServer = true)`
+  (no HttpServer registered, no route, no mDNS, no server start/stop; WebSocket hubs only - `UseHttpSse` /
+  `server.HttpServer(...)` with it throw), then in the app's route, after its checks:
+  `await sp.GetRequiredService<HttpHostTransport>().AcceptAsync(ctx, hubName, new Dictionary<string, string> { ["device"] = id })`
+  (map it with `new DisableRequestTimeoutAttribute()`). 404 unknown hub, 400 not an upgrade, a stopped hub refused in the
+  handshake. The properties become `HubConnectedClient.HostProperties` / `HubConnection.HostProperties` - trusted, never
+  on the wire - seen by `ValidateClient` (`info.HostProperties`), `GetUserId` (`c => c.HostProperties["device"]`) and
+  `OnConnectedAsync`. Revoke: `hubContext.Disconnect(c => c.HostProperties.GetValueOrDefault("device") == id, "Revoked")`
+  (returns the count, held connections too) after refusing the identity in your checks.
+- **Browser (Blazor WebAssembly) clients:** `o.UseHttp()` + `HttpHubHost.FromUrl(...)` works trimmed over the browser's
+  WebSocket (no mDNS there). A browser WebSocket can't set headers: send credentials in the handshake
+  (`new HubConnectOptions("Phone", Properties: new() { ["token"] = t })`) and check `info.Properties` in `ValidateClient`.
 
 ### Custom transports
 
@@ -334,9 +475,11 @@ await client.Hub.Invoke("Answer", [json]);
 | SUH004 | Unsupported hub event (use Action / Action<...>) |
 | SUH005 | The hub's contract isn't marked [UniversalHubContract] |
 | SUH006 | Unsupported hub method signature |
-| SUH007 | A contract declares a property or indexer (only methods and Action events) |
+| SUH007 | A contract declares an indexer or a non-delegate property (only methods, Action events and client calls) |
 | SUH008 | Hub contracts can't be generic |
-| SUH009 | A contract member name collides with the generated proxy (Hub, OnPush, ...) or is both a method and an event |
+| SUH009 | A contract member name collides with the generated proxy (Hub, OnPush, ...) or is used twice (method, event, client call) |
+| SUH010 | Unsupported client call (needs get/set, a delegate returning Task / Task<T>, by-value parameters, token last) |
+| SUH011 | (warning) A type left out of an exported contract - the client declares it itself |
 
 ## Platform setup
 
