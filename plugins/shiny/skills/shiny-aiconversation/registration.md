@@ -71,7 +71,7 @@ Then inject `IAiSessionManager` wherever you need a session.
 - Built-in interceptors; see `built-in-tools.md`
 
 ### SetSqliteDocDbStores(string databasePath) / SetDocDbStores(string documentStoreKey)
-- From `Shiny.AiConversation.Stores.SqliteDocDb` (Shiny.DocumentDb 14.x); registers both `IAiSessionStore` and `IAiMemoryStore`
+- From `Shiny.AiConversation.Stores.SqliteDocDb` (Shiny.DocumentDb 15.x, SQLitePCLRaw 3.x); registers both `IAiSessionStore` and `IAiMemoryStore`
 - `SetDocDbStores(key)` resolves the keyed `IDocumentStore` registered by Shiny.DocumentDb's `services.AddDocumentStore(key, o => { ...; o.MapAiConversation(); })`
 - See `session-store.md`
 

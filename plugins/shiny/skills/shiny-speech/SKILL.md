@@ -108,6 +108,10 @@ triggers:
   - ITextToSpeechProvider
   - SpeechRecognitionResult
   - SpeechRecognitionOptions
+  - DeactivateAudioSessionOnStop
+  - CarPlay
+  - audio route change
+  - audio interruption
   - SpeechRecognitionError
   - TextToSpeechOptions
   - VoiceInfo
@@ -1431,3 +1435,15 @@ dotnet add package Shiny.Speech.Azure            # Azure AI Speech provider
 dotnet add package Shiny.Speech.ElevenLabs       # ElevenLabs TTS provider
 dotnet add package Shiny.Speech.Typecast         # Typecast TTS provider (TTS only)
 ```
+
+## CarPlay / iOS audio route changes
+
+- The native Apple recognizer and `AppleAudioSource` restart on `AVAudioEngine` configuration changes (route
+  changes: CarPlay, headsets, Bluetooth) and when an `AVAudioSession` interruption ends. A failed restart raises
+  `Error` and stops the native recognizer. Never generate app code that restarts recognition on route changes.
+- CarPlay voice apps need `audio` in `UIBackgroundModes` (recording from the background fails without it).
+- For voice loops (and CarPlay) set `SpeechRecognitionOptions.DeactivateAudioSessionOnStop = false` so `Stop()`
+  doesn't deactivate the session between turns; the app deactivates it when the conversation ends. Default is
+  `true` (previous behavior). Ignored outside iOS / Mac Catalyst.
+- Don't reference CarPlay types from library code; route handling uses `AVAudioSession` only, so macOS and
+  Mac Catalyst builds are unaffected.

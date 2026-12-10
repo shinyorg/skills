@@ -14,7 +14,7 @@ builder.Services.AddShinyAiConversation(opts =>
 });
 ```
 
-Already have a named Shiny.DocumentDb (14.x) store? Add the mappings to its options and point at it. Named
+Already have a named Shiny.DocumentDb (15.x) store? Add the mappings to its options and point at it. Named
 stores are keyed `IDocumentStore` registrations (`AddDocumentStore` is in `Shiny.DocumentDb` itself; there is
 no `IDocumentStoreProvider` or separate DI extensions package):
 
@@ -26,6 +26,10 @@ services.AddDocumentStore("main", o =>
 });
 services.AddShinyAiConversation(opts => opts.SetDocDbStores("main"));
 ```
+
+The store is built against Shiny.DocumentDb 15 and Microsoft.Data.Sqlite 11, which bring SQLitePCLRaw 3.x. An app
+gets a single SQLitePCLRaw core, so the app's own DocumentDb packages must be 15.x as well; older 4.x store packages
+(built on DocumentDb 14.1) throw `MissingMethodException` at startup with DocumentDb 14.4 or later.
 
 Guarantees (`DocumentDbAiSessionStore` / `DocumentDbAiMemoryStore`):
 - Header saves and memory saves are version-checked by the database (`SessionConflictException` / `MemoryConflictException`).
