@@ -11,6 +11,8 @@ dotnet add package Shiny.Mediator.Maui          # For .NET MAUI
 dotnet add package Shiny.Mediator.Blazor        # For Blazor
 dotnet add package Shiny.Mediator.AspNet        # For ASP.NET
 dotnet add package Shiny.Mediator.Uno           # For Uno Platform
+dotnet add package Shiny.Mediator.Avalonia      # For Avalonia
+dotnet add package Shiny.Mediator.AppFunctions  # Siri / Shortcuts / Apple Intelligence / Android AppFunctions (Gemini)
 
 # Middleware packages
 dotnet add package Shiny.Mediator.Resilience    # Polly resilience
@@ -28,8 +30,9 @@ dotnet add package Shiny.Mediator.AppSupport    # Offline, replay, user notifica
 | `Shiny.Mediator.Maui` | MAUI integration |
 | `Shiny.Mediator.Blazor` | Blazor integration |
 | `Shiny.Mediator.AspNet` | ASP.NET integration |
-| `Shiny.Mediator.Uno` | Uno Platform integration |
-| `Shiny.Mediator.Prism` | Prism MVVM integration |
+| `Shiny.Mediator.Uno` | Uno Platform integration (event collector, main thread, ContentDialog alerts, persistent cache) |
+| `Shiny.Mediator.Avalonia` | Avalonia integration (event collector, main thread, alerts, persistent cache) |
+| `Shiny.Mediator.AppFunctions` | Requests/commands as Siri, Shortcuts & Gemini app functions (brings Shiny.AppFunctions + its generator) |
 | `Shiny.Mediator.AppSupport` | Offline, replay, user notifications |
 | `Shiny.Mediator.Resilience` | Polly resilience middleware |
 | `Shiny.Mediator.FluentValidation` | FluentValidation middleware |
@@ -232,6 +235,41 @@ public interface IMediatorContext
 }
 ```
 
+## App Functions (Shiny.Mediator.AppFunctions)
+
+Namespace `Shiny.Mediator` (attributes/types from `Shiny.AppFunctions`). Contracts and handlers must be in the app project.
+
+```csharp
+// contracts
+public interface IAppFunctionRequest<TResult> : IRequest<TResult>, IAppFunction<TResult>;
+public interface IAppFunctionCommand : ICommand, IAppFunction;
+
+// handlers - implement only the mediator Handle; the app function Handle is a default implementation
+// that forwards through IMediator (full middleware pipeline)
+public interface IAppFunctionRequestHandler<TRequest, TResult>
+    : IRequestHandler<TRequest, TResult>, IAppFunctionHandler<TRequest, TResult>
+    where TRequest : IRequest<TResult>, IAppFunction<TResult>;
+
+public interface IAppFunctionCommandHandler<TCommand>
+    : ICommandHandler<TCommand>, IAppFunctionHandler<TCommand>
+    where TCommand : ICommand, IAppFunction;
+
+// forward a hand-written IAppFunctionHandler to a mediator contract (e.g. one in a shared library)
+public static class MediatorAppFunctions
+{
+    public const string AppFunctionContextHeader = "AppFunctions.Context";
+    Task<TResult> Request<TRequest, TResult>(TRequest request, AppFunctionContext context, CancellationToken ct) where TRequest : IRequest<TResult>;
+    Task Send<TCommand>(TCommand command, AppFunctionContext context, CancellationToken ct) where TCommand : ICommand;
+}
+
+// IMediatorContext extensions
+AppFunctionContext? GetAppFunctionContext(this IMediatorContext context);  // walks parents; null for normal calls
+bool IsAppFunctionCall(this IMediatorContext context);
+IMediatorContext SayToAssistant(this IMediatorContext context, string dialog);  // Siri dialog / Android response text
+```
+
+Error mapping: `AppFunctionException` passes through; `ValidateException` → `AppFunctionErrorCode.InvalidArgument` (validation messages joined); others → `AppError`.
+
 ## Attributes
 
 ### Registration Attributes
@@ -245,7 +283,7 @@ public interface IMediatorContext
 - `[Cache(AbsoluteExpirationSeconds, SlidingExpirationSeconds)]` - Enable caching
 - `[OfflineAvailable]` - Enable offline storage
 - `[Resilient("policyName")]` - Apply resilience policy
-- `[MainThread]` - Execute on main thread (MAUI)
+- `[MainThread]` - Execute on main thread (MAUI, Uno Platform, Avalonia - dispatched through `IMainThreadDispatcher`)
 - `[TimerRefresh(milliseconds)]` - Auto-refresh streams
 - `[Sample(milliseconds)]` - Fixed-window sampling (last event in window executes)
 - `[Throttle(milliseconds)]` - True throttle (first event executes, cooldown discards rest)
@@ -266,10 +304,12 @@ public partial class MyHandler : IRequestHandler<MyRequest, MyResult>
 
 ### HTTP Contract Attributes (Client-Side)
 - `[Get("/route")]`, `[Post("/route")]`, `[Put("/route")]`, `[Delete("/route")]`, `[Patch("/route")]` - HTTP method and route
+- Contracts may be a `class`, `record` or `record class` (not structs). On positional records use `[property: Body]`, `[property: Query("q")]`, `[property: Header("X")]`
 - `[Query("paramName")]` - Query string parameter (property name used if no explicit name)
 - `[Header("headerName")]` - HTTP header
 - `[Body]` - Request body (only one per contract, serialized as JSON)
 - Route parameters: Properties matching `{ParamName}` in the route are interpolated automatically
+- Values are formatted by `HttpParameterFormatter` (invariant culture, ISO 8601 dates, URL-encoded route/query, collections repeat the query parameter, `JsonNumberEnumConverter` enums sent as numbers) - don't pre-encode them
 
 **Route parameter resolution:** Properties whose names match `{placeholders}` in the route string are used as path parameters. Remaining properties need `[Query]`, `[Header]`, or `[Body]` attributes.
 
@@ -349,10 +389,12 @@ Generate strongly-typed mediator contracts and handlers from OpenAPI specs via `
 | `UseInternalClasses` | Generate `internal` classes instead of `public` | `false` |
 | `GenerateModelsOnly` | Only generate model classes, skip handlers | `false` |
 | `GenerateJsonConverters` | Generate `JsonConverter` for string enums | `false` |
+| `UseEnumNames` | Name numeric enum members from `x-enumNames` / `x-enum-varnames`, `[Flags]` from `x-enumFlags` | `false` |
 
 ### What Gets Generated
 - **Models** from `components/schemas` with `[JsonPropertyName]` attributes
 - **Enums** with optional `JsonStringEnumConverter`
+- **Discriminated hierarchies** - a schema with a `discriminator` (`oneOf`/`anyOf` union or `allOf` inheritance) becomes an `abstract` base + variant subclasses with a generated `{Base}JsonConverter` that dispatches on the discriminator value (reflection and AOT)
 - **Contract classes** implementing `IRequest<TResult>` with route/query/header/body properties
 - **Handler classes** inheriting `BaseHttpRequestHandler`
 - **Registration extension** `AddGeneratedOpenApiClient()`
@@ -391,7 +433,7 @@ Generate strongly-typed mediator contracts and handlers from OpenAPI specs via `
 - Check handler implements correct interface
 
 ### Caching Not Working
-- Verify cache middleware is registered (`AddMemoryCaching()` or `AddMauiPersistentCache()`)
+- Verify cache middleware is registered (`AddMemoryCaching()`, `AddMauiPersistentCache()`, `AddUnoPersistentCache()`, `AddAvaloniaPersistentCache()`, or `AddBlazorPersistentCache()`)
 - Check `[Cache]` attribute is on the handler method
 - **Ensure handler class is `partial`**
 - Implement `IContractKey` for custom cache keys
@@ -400,6 +442,8 @@ Generate strongly-typed mediator contracts and handlers from OpenAPI specs via `
 - Ensure event handler is registered or implements `IEventHandler<T>` on a ViewModel
 - For MAUI, call `UseMaui()` in setup
 - For Blazor, call `UseBlazor()` in setup
+- For Uno Platform, use `IApplicationBuilder.AddShinyMediator()` or `UseUno(window)` - without a tracked window, views don't receive events
+- For Avalonia, call `UseAvalonia()` in setup
 
 ### Middleware Not Executing
 - Check middleware registration order (or use `[MiddlewareOrder]` to control explicitly)

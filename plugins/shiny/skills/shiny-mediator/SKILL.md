@@ -25,6 +25,14 @@ triggers:
   - OpenAPI
   - HTTP client
   - MediatorHttp
+  - discriminator
+  - polymorphism
+  - oneOf
+  - allOf
+  - itemSchema
+  - text/event-stream
+  - defaultMapping
+  - deprecated
   - swagger
   - contract-first
   - strongly typed HTTP
@@ -38,10 +46,54 @@ triggers:
   - JsonSerializerContext
   - ShinyJsonContext
   - ShinyMediatorGenerateJsonContext
+  - ShinyMediatorGenerateContractKeys
+  - ShinyMediatorReflectionContractKeys
+  - IContractKeySource
+  - IContractKeyProvider
+  - SetContractKeyProvider
+  - IL2075
+  - IL2026
+  - IL3050
+  - SHINYMED010
+  - SHINYMED_HTTP004
+  - SHINYMED_HTTP005
+  - UseEnumNames
+  - x-enumNames
+  - HttpParameterFormatter
+  - ShinyMediatorHttpRegistrationMethodName
+  - ShinyMediatorHttpRegistrationNamespace
+  - ShinyMediatorHttpRegistrationUseInternalClass
+  - PublishAot
+  - value type contract
   - ShinyJsonInclude
   - SourceGenerateJsonConverter
   - No JsonTypeInfo registered
   - Shiny.Extensions.Serialization
+  - Shiny.Mediator.AppFunctions
+  - Shiny.Mediator.TickerQ
+  - TickerQ
+  - AddTickerQCommandScheduling
+  - IScheduledCommand
+  - command scheduling
+  - app functions
+  - AppFunction
+  - siri
+  - app intents
+  - gemini
+  - IAppFunctionRequest
+  - IAppFunctionCommand
+  - IAppFunctionRequestHandler
+  - IAppFunctionCommandHandler
+  - MediatorAppFunctions
+  - GetAppFunctionContext
+  - SayToAssistant
+  - Uno Platform
+  - UseUno
+  - Avalonia
+  - UseAvalonia
+  - MainThread
+  - IMainThreadDispatcher
+  - event collector
 ---
 
 # Shiny Mediator Skill
@@ -54,13 +106,14 @@ Invoke this skill when the user wants to:
 - Create request handlers, command handlers, event handlers, or stream handlers
 - Generate contracts (IRequest, ICommand, IEvent, IStreamRequest)
 - Add middleware (caching, resilience, validation, offline)
-- Scaffold ASP.NET, MAUI, or Blazor projects with Shiny Mediator
+- Scaffold ASP.NET, MAUI, Blazor, Uno Platform, or Avalonia projects with Shiny Mediator
 - Configure Shiny Mediator in their application
 - Set up ASP.NET Server-Sent Events (SSE) endpoints with stream handlers
 - Use event subscriptions (WaitForSingleEvent, EventStream, Subscribe)
 - Generate strongly-typed HTTP clients from OpenAPI/Swagger specs
 - Create contract-first HTTP request handlers with [Get], [Post], etc.
 - Expose mediator contracts as AI tools via Microsoft.Extensions.AI
+- Expose mediator requests/commands to Siri, Shortcuts, Apple Intelligence or Android AppFunctions (Gemini) via Shiny.Mediator.AppFunctions
 - Migrate from MediatR to Shiny Mediator
 
 ## Library Overview
@@ -68,6 +121,10 @@ Invoke this skill when the user wants to:
 **Documentation**: https://shinylib.net/mediator
 
 Shiny Mediator is AOT & trimming friendly, using source generators for automatic DI registration.
+
+**Target frameworks (v7+):** `Shiny.Mediator.Maui` and `Shiny.Mediator.Blazor` are
+`net11.0` only (MAUI 11 / Blazor 11) - scaffold MAUI and Blazor apps on `net11.0`. Every other package ships
+`net10.0` and `net11.0`.
 
 ### Core Patterns
 
@@ -128,6 +185,31 @@ builder.Services.AddShinyMediator(x => x
 );
 ```
 
+Blazor WebAssembly needs no `<script>` tag: `Shiny.Mediator.Blazor` loads its `Mediator.js` (storage, connectivity) through a Blazor JS initializer. Apps that still include `<script src="_content/Shiny.Mediator.Blazor/Mediator.js"></script>` keep working; if a host does not run JS initializers, the first storage/connectivity call throws an `InvalidOperationException` naming that tag.
+
+**Uno Platform** (`App.xaml.cs`, Uno.Extensions hosting - the `IApplicationBuilder` overload tracks `builder.Window`):
+```csharp
+var builder = this.CreateBuilder(args)
+    .AddShinyMediator(x => x
+        .AddMediatorRegistry()
+        .AddUnoPersistentCache()
+    );
+// without Uno.Extensions hosting: services.AddShinyMediator(x => x.UseUno(MainWindow));
+```
+
+**Avalonia** (`App.axaml.cs`, wherever the `ServiceCollection` is built - windows/main view are found via `ApplicationLifetime`, nothing to pass):
+```csharp
+services.AddShinyMediator(x => x
+    .AddMediatorRegistry()
+    .UseAvalonia()
+    .AddAvaloniaPersistentCache()
+);
+```
+
+**UI event collectors (MAUI, Blazor, Uno, Avalonia):** pages/views and their view models (`BindingContext` / `DataContext`)
+that implement `IEventHandler<T>` receive published events automatically. **Never register those views or view models
+as event handlers in DI** - that creates new instances instead of reaching the one on screen.
+
 **Logging & Configuration are optional (v6.8+)** - do NOT tell users they must call `AddLogging()` or
 register an `IConfiguration` to use the mediator. Every built-in service and middleware injects
 `ILogger` / `ILoggerFactory` / `IConfiguration` as an optional constructor argument defaulting to
@@ -179,6 +261,28 @@ escape hatch if the generated resolver misbehaves — when generating contracts,
 explicit `[ShinyJsonContext]` as the default unless the consumer has turned this property on.
 Cross-assembly contract types still need registration in their owning assembly.
 
+### Contract Keys & Trimming
+
+Caching, offline, replay, and the HTTP cache key contracts through `IContractKeyProvider`. The default
+`DefaultContractKeyProvider` resolves keys in this order: `IContractKey` on the contract, then any
+registered `IContractKeySource`, then **reflection** over the public properties. The reflection path
+carries `[RequiresUnreferencedCode]`, so trimmed and AOT apps get an `IL2026` warning when it's reachable.
+
+- **Trimmed/AOT apps or trim warnings (`IL2026`/`IL2075` from `DefaultContractKeyProvider`):** set
+  `<ShinyMediatorGenerateContractKeys>true</ShinyMediatorGenerateContractKeys>` in the **app** project.
+  The generator emits a reflection-free `IContractKeySource` for every contract declared in the project
+  and every contract its `[MediatorSingleton]`/`[MediatorScoped]` handlers use. `AddMediatorRegistry()`
+  registers it. Keys keep the reflection format, so existing cache/offline entries still match. It also
+  defaults `ShinyMediatorReflectionContractKeys` to `false`, which trims the reflection fallback away. An
+  uncovered contract then throws `InvalidOperationException`; fix it with `IContractKey`, `[ContractKey]`,
+  or `<ShinyMediatorReflectionContractKeys>true</ShinyMediatorReflectionContractKeys>`.
+- It's opt-in (default off). Don't add it unless the consumer trims, publishes AOT, or asks for it.
+- A custom provider: `cfg.SetContractKeyProvider<T>()` replaces the default whether you call it before or after `AddShinyMediator`.
+- `AddDataAnnotations()` is `[RequiresUnreferencedCode]`. For trimmed/AOT apps, prefer FluentValidation or hand-written validation.
+- Native AOT: register handlers with `[MediatorSingleton]`/`[MediatorScoped]` so the generated executor dispatches them. Hand-registered handlers fall back to a `MakeGenericType`-based executor.
+- Native AOT: HTTP/OpenAPI generated handlers come with their own generated executor (registered by their registration method), so no extra setup is needed for them.
+- Native AOT: **don't use value types as a contract or result** (`IRequest<bool>`, `IRequest<SomeEnum>`, `record struct` commands). MS.DI can't close open-generic middleware over a value type under AOT, so the first call throws once any open middleware (performance logging, caching, offline, main thread…) is registered. The generator reports warning `SHINYMED010` when `PublishAot` or `IsAotCompatible` is set. Default to a reference type, e.g. `public record IsOpenResult(bool Value);` with `IRequest<IsOpenResult>`.
+
 **Collections (`List<T>`, `T[]`, `IAsyncEnumerable<T>`, etc.) of a contract type.** Mark the
 element type with `[ShinyJsonInclude]`:
 
@@ -189,8 +293,10 @@ public partial class Customer { /* ... */ }
 
 **OpenAPI HTTP clients with `GenerateJsonConverters="true"`:** the OpenAPI generator emits a
 custom `IJsonTypeInfoResolver` covering every generated model + contract + enum
-(including `Nullable<TEnum>` / `List<T>` / `T[]` shapes) plus a `[ModuleInitializer]`. Users don't
-need `[ShinyJsonContext]` for OpenAPI-generated types.
+(including `Nullable<TEnum>`), every scalar the generated code touches (`Guid`, `DateOnly`, `T?`…) and
+`List<T>` / `T[]` / `Dictionary<string, V>` shapes at any depth, plus a `[ModuleInitializer]`. Converters
+on `JsonSerializerOptions.Converters` still win for scalars. Users don't need `[ShinyJsonContext]` for
+OpenAPI-generated types, and the generated converters are free of `IL2026`/`IL3050` warnings.
 
 **Attribute-driven HTTP clients (`[Get]` / `[Post]` / `[Body]`):** user-written types; require
 explicit `[ShinyJsonContext]` registration.
@@ -251,7 +357,7 @@ Apply to handler methods as needed:
 - `[Cache(AbsoluteExpirationSeconds = N)]` - Cacheable queries
 - `[OfflineAvailable]` - Offline storage for mobile
 - `[Resilient("policyName")]` - Retry/timeout policies
-- `[MainThread]` - MAUI main thread execution
+- `[MainThread]` - UI thread execution (MAUI, Uno Platform, Avalonia; other UI frameworks: implement `IMainThreadDispatcher` + `AddMainThreadMiddleware<TDispatcher>()`)
 - `[TimerRefresh(milliseconds)]` - Auto-refresh streams
 - `[Sample(milliseconds)]` - Fixed-window sampling (last event in window executes)
 - `[Throttle(milliseconds)]` - True throttle (first event executes, cooldown discards rest)
@@ -411,7 +517,19 @@ public class CreateOrderRequest : IRequest<OrderDto>
 }
 ```
 
-The source generator creates handler classes inheriting `BaseHttpRequestHandler` that build routes, add query/header parameters, serialize bodies, and call `IHttpClientFactory`.
+Contracts can be a `class`, a `record` or a `record class` (the attributes target classes, so structs and `record struct` are rejected by the compiler). For positional records, put the parameter attributes on the generated property with the `property:` target:
+```csharp
+[Post("/api/orders/{CustomerId}")]
+public record CreateOrder(
+    int CustomerId,                              // route parameter
+    [property: Body] CreateOrderBody Body,       // JSON request body
+    [property: Header("X-Api-Key")] string Key   // HTTP header
+) : IRequest<OrderDto>;
+```
+
+The source generator creates handler classes inheriting `BaseHttpRequestHandler` that build routes, add query/header parameters, serialize bodies, and call `IHttpClientFactory`. Contracts it cannot generate a handler for are reported as build errors instead of being skipped: `SHINYMED_HTTP001` (no `IRequest<T>` / `IStreamRequest<T>`), `SHINYMED_HTTP002` (more than one `[Body]`), `SHINYMED_HTTP003` (route parameter without a matching property), `SHINYMED_HTTP004` (missing route), `SHINYMED_HTTP005` (generic contract).
+
+Route, query and header values go through `HttpParameterFormatter`: culture-invariant (ISO 8601 dates, `DateOnly` as `yyyy-MM-dd`, `1234.5` decimals, `true`/`false`), route and query values URL-encoded, `null` query/header values skipped, collections repeated as `?tag=a&tag=b` (comma-separated in headers). Enums go by member name, or by number when the enum has `[JsonConverter(typeof(JsonNumberEnumConverter<T>))]`. **Never pre-format or `Uri.EscapeDataString` contract values** - they would be encoded twice. Properties not in the route and without `[Query]`/`[Header]`/`[Body]` are ignored.
 
 **Registration:**
 ```csharp
@@ -420,6 +538,8 @@ builder.Services.AddShinyMediator(x => x
     .AddStrongTypedHttpClient()   // Registers generated HTTP handlers
 );
 ```
+
+MSBuild properties: `ShinyMediatorHttpRegistrationMethodName` (default `AddStrongTypedHttpClient`), `ShinyMediatorHttpRegistrationClassName`, `ShinyMediatorHttpRegistrationNamespace` (default `RootNamespace`; also the handlers' namespace), `ShinyMediatorHttpRegistrationUseInternalClass` (`true` = internal registration class). Give each project with HTTP contracts its own method name.
 
 ### OpenAPI Client Generation
 
@@ -457,6 +577,34 @@ Generate contracts, models, and handlers directly from OpenAPI/Swagger specs. Ad
 | `UseInternalClasses` | Generate internal classes instead of public |
 | `GenerateModelsOnly` | Only generate models, no handlers |
 | `GenerateJsonConverters` | Generate `JsonConverter` implementations for enums |
+| `UseEnumNames` | `true` = name numeric enum members from `x-enumNames` / `x-enum-varnames` and add `[Flags]` for `x-enumFlags` (default off: `Value1`, `ValueMinus1`) |
+
+**Type mapping notes:** `format: decimal` → `decimal`, `format: byte` / `binary` → `byte[]` (base64), integer enums with values outside `int` → `enum : long`.
+
+**Discriminated (polymorphic) schemas** are always supported: a schema with a `discriminator` (either a
+`oneOf`/`anyOf` union as ASP.NET Core emits it, or `allOf: [$ref Base, {...}]` inheritance as NSwag/Swashbuckle
+emit it) generates an `abstract partial class Base` carrying `[JsonConverter(typeof(BaseJsonConverter))]` and
+`public abstract string Kind`, plus `partial class Variant : Base` with `Kind` overridden to its discriminator value.
+Deserialize to the base type (`List<Animal>`) and pattern-match on the variant (`if (a is Dog d)`). To send one,
+construct the variant (`new Dog { ... }`); do not set the discriminator by hand. Unmapped variants use their schema
+name as the value. `$type` becomes a `Type` property. An unknown or missing discriminator throws `JsonException`.
+
+**Server-sent event streams:** an operation whose success response is `text/event-stream` (and no
+`application/json`) generates `IStreamRequest<T>, IServerSentEventsStream` instead of `IRequest<T>`. `T` is the event
+`data` type from OpenAPI 3.2 `itemSchema` (ASP.NET Core 11) or 3.0/3.1 `schema` (an envelope of
+`data`/`event`/`id`/`retry` or ASP.NET Core 10 `SseItem<T>` fields yields its `data` type; any other schema is the
+payload). Consume with `await foreach (var (ctx, item) in mediator.Request(new GetTicksHttpRequest()))`.
+
+**Discriminator `defaultMapping` (3.2):** missing or unknown discriminator values deserialize to that variant instead
+of throwing `JsonException`.
+
+**`deprecated: true`** on an operation, parameter or model property generates `[Obsolete]` (callers see CS0618; the
+generated handlers/converters suppress it).
+
+**Nullability:** a property is nullable when it isn't `required`, or when its schema allows null - OpenAPI 3.1
+`type: [x, "null"]`, or 3.0 `nullable: true`, including the type-less `nullable: true` + `allOf: [$ref]` shape
+Swashbuckle/NSwag emit for nullable references (generated as `TheRef?`, e.g. a nullable enum). A `oneOf` of
+plain types that includes `string` generates `string`.
 
 **Registration of generated OpenAPI client:**
 ```csharp
@@ -570,6 +718,104 @@ The generated JSON schema includes property types, descriptions, required fields
 | Arrays / `IEnumerable<T>` | `array` |
 | Complex types | `object` |
 
+## App Functions Integration (Siri, Shortcuts, Gemini)
+
+`Shiny.Mediator.AppFunctions` makes mediator contracts [Shiny.AppFunctions](https://shinylib.net/client/appfunctions/) - Apple App Intents (Siri, Spotlight, Shortcuts, Apple Intelligence) and Android 16+ AppFunctions (Gemini). Every assistant call is forwarded through `IMediator`, so middleware, validation, caching, resilience and exception handlers all run.
+
+### Rules - CRITICAL
+
+1. **Contracts AND handlers go in the APP project** (MAUI head). The Shiny.AppFunctions generator only scans the project it builds - `[AppFunction]` records in a contracts library are not found (use the library pattern below).
+2. Contract: `[AppFunction("snake_case_id", Description = "...")]` + `IAppFunctionRequest<TResult>` (request) or `IAppFunctionCommand` (no result). Ids: lowercase letters/digits/underscores, starting with a letter.
+3. Handler: implement `IAppFunctionRequestHandler<TRequest, TResult>` / `IAppFunctionCommandHandler<TCommand>` **instead of** `IRequestHandler` / `ICommandHandler`. Write only the normal mediator `Handle(request, IMediatorContext, ct)` - the app function side is a default interface implementation. Keep `[MediatorScoped]`/`[MediatorSingleton]` as usual.
+4. **Do not** also write an `IAppFunctionHandler<,>` for the same contract (SHAF006 - multiple handlers) and **do not** use the plain `IRequestHandler<,>` on an `[AppFunction]` contract (SHAF005 - no handler).
+5. Parameter types: `string`, `int`, `long`, `double`, `bool`, `DateTimeOffset`, enums, `[AppEntity]` records. **No `Guid`, `DateTime`, `decimal`, collections or nested objects as parameters.** Results may also be records and lists.
+6. Stream requests and events can't be app functions.
+7. Registration: `builder.UseShiny()` + `services.AddShinyMediator(...)` + `services.AddAppFunctions()` (generated by Shiny.AppFunctions).
+
+```csharp
+using Shiny.AppFunctions;
+
+[AppFunction("create_order", Description = "Creates an order for a customer")]
+[AppShortcut("Create an order in ${applicationName}", ShortTitle = "New Order", SystemImage = "cart.badge.plus")]
+public record CreateOrder(Customer Customer, int Quantity, string? Note) : IAppFunctionRequest<OrderResult>;
+
+[MediatorScoped]
+public class CreateOrderHandler(IOrders orders) : IAppFunctionRequestHandler<CreateOrder, OrderResult>
+{
+    public async Task<OrderResult> Handle(CreateOrder request, IMediatorContext context, CancellationToken ct)
+    {
+        if (request.Quantity < 1)
+            throw new AppFunctionException(AppFunctionErrorCode.InvalidArgument, "Quantity must be at least 1"); // spoken to the user
+
+        var order = await orders.Create(request.Customer.Id, request.Quantity, request.Note, ct);
+        context.SayToAssistant($"Order {order.Number} is in.");   // no-op when not called by an assistant
+        return new OrderResult(order.Number, order.Total);
+    }
+}
+
+[AppFunction("archive_order", Description = "Archives an order")]
+public record ArchiveOrder(string OrderNumber) : IAppFunctionCommand;
+
+[MediatorScoped]
+public class ArchiveOrderHandler : IAppFunctionCommandHandler<ArchiveOrder>
+{
+    public Task Handle(ArchiveOrder command, IMediatorContext context, CancellationToken ct) => ...;
+}
+```
+
+### Mediator context extensions
+
+| Extension | |
+|---|---|
+| `context.GetAppFunctionContext()` | `AppFunctionContext?` (`Platform`, `FunctionId`, `IsForeground`, `CallerPackage`, `Items`, `Say`) - walks parent contexts; `null` for normal mediator calls |
+| `context.IsAppFunctionCall()` | `true` when started by Siri / Shortcuts / an agent / `AppFunctionDispatcher` |
+| `context.SayToAssistant(text)` | Siri dialog / Android response text |
+
+### Errors
+- `AppFunctionException(code, message)` passes through unchanged.
+- `ValidateException` (from `[Validate]` + `AddDataAnnotations()` / FluentValidation) → `InvalidArgument` with the validation messages.
+- Anything else → `AppError` (unless a mediator `IExceptionHandler` handles it).
+
+### Contract in a shared library
+Declare a thin `[AppFunction]` record in the app and forward it:
+
+```csharp
+[AppFunction("get_weather", Description = "Gets the forecast for a city")]
+public record GetWeatherFunction(string City) : IAppFunction<string>;
+
+public class GetWeatherFunctionHandler : IAppFunctionHandler<GetWeatherFunction, string>
+{
+    public async Task<string> Handle(GetWeatherFunction request, AppFunctionContext context, CancellationToken ct)
+        => (await MediatorAppFunctions.Request<GetWeatherRequest, WeatherResult>(new GetWeatherRequest(request.City), context, ct)).Summary;
+}
+```
+
+### Testing
+`AppFunctionDispatcher.Execute(new AppFunctionInvocation("create_order", AppFunctionPlatform.Apple), json, ct)` runs the real pipeline (bind → delegates → mediator → handler) and never throws - check `outcome.Status`, `ResultJson`, `Dialog`, `ErrorCode`, `Message`.
+
+## Durable Command Scheduling (TickerQ)
+
+`IScheduledCommand` contracts (or `context.SetCommandSchedule(...)`) run later through the registered
+`ICommandScheduler`. `AddInMemoryCommandScheduling()` loses them on restart; `Shiny.Mediator.TickerQ` persists them:
+
+```csharp
+builder.Services.AddShinyMediator(x => x.AddTickerQCommandScheduling());
+builder.Services.AddTickerQ(options =>
+{
+    options.UseApplicationNamespace("MyApp"); // required by TickerQ 11 once the scheduler is enabled
+    options.AddOperationalStore<TimeTickerEntity, CronTickerEntity>(ef =>
+        ef.UseTickerQDbContext<TickerQDbContext>(db => db.UseSqlite("Data Source=tickerq.db")));
+});
+var app = builder.Build();
+app.UseTickerQ();
+```
+
+- **Licensing - tell the user:** TickerQ 10.5+ is source-available (not MIT) and TickerQ 11 executes no jobs
+  without a license certificate (free Community license under US$5M revenue; https://license.tickerq.net).
+  Without one, scheduled commands are stored but never fire. The `net11.0` package uses TickerQ 11, `net10.0` 10.5.
+- Scheduled commands are serialized with `ISerializer` - list them in the `[ShinyJsonContext]`.
+- Only one `ICommandScheduler` can be registered.
+
 ## Best Practices
 
 1. **Use records for contracts** - Immutable, value equality
@@ -578,7 +824,7 @@ The generated JSON schema includes property types, descriptions, required fields
 4. **Use `partial` with middleware attributes** - Required for `[Cache]`, `[OfflineAvailable]`, `[Resilient]`, etc.
 5. **Chain via context** - Use `context.Request()` not injecting IMediator
 6. **Implement IContractKey** - For custom cache/offline keys
-7. **Always pass CancellationToken** - Respect cancellation
+7. **Always pass CancellationToken** - Respect cancellation. A cancelled HTTP request throws `TaskCanceledException` (never returns `null`), and the internal HTTP timeout throws `TimeoutException`. Catch these rather than null-checking.
 8. **Use IServerSentEventsStream marker** - On stream contracts consumed via HTTP SSE
 9. **Stream handlers only support GET/POST** - Other HTTP methods are not valid for SSE endpoints
 10. **Use EventStream for SSE push endpoints** - Combine `mediator.EventStream<T>()` with `TypedResults.ServerSentEvents()` for event-driven SSE
@@ -597,9 +843,13 @@ For detailed templates and examples, see:
 dotnet add package Shiny.Mediator                              # Core
 dotnet add package Shiny.Mediator.Maui                         # MAUI
 dotnet add package Shiny.Mediator.Blazor                       # Blazor
+dotnet add package Shiny.Mediator.Uno                          # Uno Platform
+dotnet add package Shiny.Mediator.Avalonia                     # Avalonia
 dotnet add package Shiny.Mediator.AspNet                       # ASP.NET
 dotnet add package Shiny.Mediator.Resilience                   # Polly
 dotnet add package Shiny.Mediator.Caching.MicrosoftMemoryCache # Caching
 dotnet add package Shiny.Mediator.AppSupport                   # Offline
 dotnet add package Microsoft.Extensions.AI                     # AI Tools
+dotnet add package Shiny.Mediator.AppFunctions                 # Siri / Shortcuts / Gemini (App Functions)
+dotnet add package Shiny.Mediator.TickerQ                      # Durable command scheduling (TickerQ - licensed)
 ```
