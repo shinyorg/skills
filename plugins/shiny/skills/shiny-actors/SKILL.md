@@ -403,5 +403,8 @@ Assert.Contains(host.Calls, c => c.Method == "Add");
 
 - **Blazor IndexedDB.** Register an `IndexedDbDocumentStore` with `options.MapActorDocuments()`, then call
   `actors.UseDocumentDb()` with no arguments.
+- **Sharing an app's store.** A store with its own JSON options (camel case, an app `TypeInfoResolver`) is fine:
+  actor documents are always written with `ActorDocumentsJsonContext`, and `MapActorDocuments()` pins the version
+  path to match. Always call `MapActorDocuments()` on that store's options.
 - **Saving on mobile.** Use `[AutoSave]`, or call `DeactivateAllAsync()` when the app sleeps; the OS kills
   backgrounded apps without warning.
