@@ -17,7 +17,7 @@ public partial class MyRequestHandler : IRequestHandler<MyRequest, string>  // M
     [Cache(AbsoluteExpirationSeconds = 300)]  // Cache for 5 minutes
     [OfflineAvailable]                         // Store for offline access
     [Resilient("default")]                     // Apply resilience policy
-    [MainThread]                               // Execute on main thread (MAUI)
+    [MainThread]                               // Execute on main thread (MAUI, Uno, Avalonia)
     [TimerRefresh(5000)]                       // Auto-refresh stream every 5s
     public Task<string> Handle(MyRequest request, IMediatorContext context, CancellationToken ct)
     {
@@ -140,6 +140,8 @@ public class CreateUserCommand : ICommand
 // FluentValidation
 builder.AddShinyMediator(x => x.AddFluentValidation());
 ```
+
+> Data annotations evaluates **every** attribute (`[Range]`, `[EmailAddress]`, `[MinLength]`, custom `ValidationAttribute`s). Before 6.10 only `[Required]` was checked, so after upgrading, contracts that previously passed may start failing validation. That is the attributes finally being enforced, not a regression. Errors from `IValidatableObject` or class-level attributes that name no property are reported under the key `""` (earlier versions silently dropped them).
 
 ## Event Queuing (Sampling & Throttling)
 
