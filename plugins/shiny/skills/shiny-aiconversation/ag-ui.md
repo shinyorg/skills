@@ -53,7 +53,7 @@ The sample references `Shiny.Blazor.Controls.Agents` from a sibling `controls` c
 | `TurnFailed` | `RUN_ERROR` |
 
 Input: the session keeps its own history, so only the newest input is read from the run:
-- the last user message → `AiInput.Text`;
+- the last user message → `AiInput` (`AgUiAttachments.ToInput`): its text parts are the displayed text; an image part (data source) becomes an `AiImage` (stored, sent to the model); a non-text document (a PDF) is sent as data too; a text document (`AgUiAttachments.IsText`: `text/*`, JSON, XML, YAML, code) becomes a model-only `<file name="..." type="...">` text part, cut at `MaxTextLength` (200,000). URL sources are skipped. A message of files alone is still a turn. Build parts with `AgUiAttachments.Image(data, mediaType, fileName)` / `Document(...)` (the name goes in the part's metadata, `FileNameOf`; `DataOf` reads the bytes back). AgentView sends text only: a host adds files by replacing the last `AGUIUserMessage.Content` in `AgentRunner.RunPreparing`;
 - `forwardedProps.a2uiAction.userAction` (an A2UI button) → a displayed "▸ name" line plus a model-only description with the action's context;
 - `resume` → the answers. Payload `{"choiceIds": [...]}` becomes `AiInput.Answer`, `{"text": "..."}` becomes an answer with that text, and a cancelled resume becomes "(dismissed)".
 
