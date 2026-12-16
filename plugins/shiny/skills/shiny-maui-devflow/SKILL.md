@@ -1,6 +1,6 @@
 ---
 name: shiny-maui-devflow
-description: Drive and inspect apps on the MAUI Platforms backends with MAUI DevFlow (dotnet/maui-labs) - Platform.Maui.Drawn.DevFlow adds a DevFlow agent to apps on the Skia, Impeller and Maui.Graphics backends (visual tree with window bounds, element screenshots, taps, gestures, scrolling and text entry injected straight into the drawn scene, headless-friendly) via AddMauiDevFlowAgent; Debug-only setup, identity and ports, CLI commands, host status, and what is not covered yet (DOM web backend, browser heads, Apple TV). Coming in the next release of the drawn layer
+description: Drive and inspect apps on the MAUI Platforms backends with MAUI DevFlow (dotnet/maui-labs) - Platform.Maui.Drawn.DevFlow adds a DevFlow agent to apps on the Skia, Impeller and Maui.Graphics backends (visual tree with window bounds, element screenshots, taps, gestures, scrolling and text entry injected straight into the drawn scene, headless-friendly) via AddMauiDevFlowAgent; Debug-only setup, identity and ports, CLI commands, host status, and what is not covered yet (DOM web backend, browser heads, Apple TV).
 auto_invoke: true
 triggers:
   - devflow
@@ -27,9 +27,8 @@ triggers:
 You are an expert in using [MAUI DevFlow](https://github.com/dotnet/maui-labs) (the `maui devflow` CLI and its MCP
 server) with apps on shinyorg/mauiplatforms backends.
 
-> **Status: coming in the next release.** `Platform.Maui.Drawn.DevFlow` ships with the drawn layer (`drawn-vX.Y.Z`
-> tags), which has **no release on nuget.org yet**. Until it does, reference `src/Platform.Maui.Drawn.DevFlow` from a
-> clone that contains it. It depends on DevFlow's preview `Microsoft.Maui.DevFlow.Agent.Core` (0.1.0-preview at the
+> **Status: preview.** `Platform.Maui.Drawn.DevFlow` ships with the drawn layer (`drawn-vX.Y.Z` tags), first released
+> as 0.1.0-beta.1. It depends on DevFlow's preview `Microsoft.Maui.DevFlow.Agent.Core` (0.1.0-preview at the
 > time of writing), so expect changes.
 
 ## When to Use This Skill

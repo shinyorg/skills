@@ -1,6 +1,6 @@
 ---
 name: shiny-maui-hotreload
-description: .NET Hot Reload (dotnet watch, IDE hot reload) for apps on the MAUI Platforms backends - Skia, Impeller, Maui.Graphics and the DOM web backend - on every host; what updates by itself (XAML through MAUI's incremental XAML hot reload, code that runs again, Draw methods), how C#-built pages re-create themselves through the backend's Applied event or RestartOnUpdate, the Debug-only build settings the macOS and iOS hosts apply, and troubleshooting. Coming in the next release of each backend
+description: .NET Hot Reload (dotnet watch, IDE hot reload) for apps on the MAUI Platforms backends - Skia, Impeller, Maui.Graphics and the DOM web backend - on every host; what updates by itself (XAML through MAUI's incremental XAML hot reload, code that runs again, Draw methods), how C#-built pages re-create themselves through the backend's Applied event or RestartOnUpdate, the Debug-only build settings the macOS and iOS hosts apply, and troubleshooting.
 auto_invoke: true
 triggers:
   - hot reload maui skia
@@ -27,10 +27,9 @@ triggers:
 
 You are an expert in .NET Hot Reload for apps on shinyorg/mauiplatforms backends.
 
-> **Status: coming in the next release.** Hot reload support is built into `Platform.Maui.Skia`, `.Impeller`,
-> `.Graphics` and `.Web` in the next release of each family (after `skia-v0.3.1-beta`, `impeller-v0.3.1-beta`,
-> `mg-v0.2.0-beta`, `v0.9.0-beta`). The packages on nuget.org at the time of writing don't have it. With them, plain
-> .NET Hot Reload still patches code, but nothing redraws or re-measures, and the macOS hosts' default registrar
+> **Status:** hot reload support is built into `Platform.Maui.Skia` and `.Impeller` from 0.3.2-beta and
+> `Platform.Maui.Graphics` from 0.2.1-beta, and `Platform.Maui.Web` (the DOM backend) from 0.9.1-beta.
+> With older packages, plain .NET Hot Reload still patches code, but nothing redraws or re-measures, and the macOS hosts' default registrar
 > refuses hot reload. Check the installed package version before promising this behavior. Apple TV
 > (`Platform.Maui.TvOS`) isn't covered.
 
