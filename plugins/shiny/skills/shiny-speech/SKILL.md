@@ -103,6 +103,10 @@ triggers:
   - AddAudioDevices
   - SetInputDevice
   - SetOutputDevice
+  - AudioDevicePreference
+  - AudioPlaybackOptions
+  - InputDevices
+  - OutputDevices
   - InputLevelChanged
   - ISpeechToTextProvider
   - ITextToSpeechProvider
@@ -1280,7 +1284,8 @@ public partial class MicViewModel(IAudio audio) : ObservableObject
 Behavior notes when generating code:
 - **Detecting wired headphones.** `AudioDeviceType` has `WiredHeadphones` (output only) and `WiredHeadset` (output + mic), mapped on both platforms (iOS `PortHeadphones`/`PortHeadsetMic`, Android `WiredHeadphones`/`WiredHeadset`). Prefer the `AudioDeviceExtensions` helpers — `IsWired()`, `IsBluetooth()`, `IsBuiltIn()`, `IsHeadphones()`, `HasMicrophone()` — over matching enum members by hand; they exist on both `AudioDevice` and `AudioDeviceType`. `IsWired()` **includes `Usb`**, because on jack-less handsets USB-C is the wired option and neither platform reports it as a `Wired*` type (a USB DAC/interface therefore also matches). Bluetooth cannot be narrowed to earbuds-vs-speaker on any platform. Watch `IAudioDevices.Changed` for plug/unplug.
 - `IAudioMonitor` is implemented on **iOS/Mac Catalyst and Android** (and Linux via `AddLinuxAudio()`); `IAudioDevices` on **iOS/Mac Catalyst, macOS, Android and Windows** (and Linux via `AddLinuxAudio()`). The `IAudio` facade throws `PlatformNotSupportedException` if `Monitor`/`Devices` are accessed elsewhere — guard by platform.
-- **Recording from a chosen microphone.** Pass an input from `IAudioDevices.GetInputs()` as `AudioRecordingOptions.InputDevice` (or `AudioCaptureOptions.InputDevice` for raw capture); `null` is the system default, and `CurrentInput` reports that default. Honoured on macOS (CoreAudio device), Windows (AudioGraph device input node) and Linux (Pulse source / ALSA PCM name); iOS/Mac Catalyst and Android set it as the preferred input. A device unplugged since it was listed falls back to the default instead of failing. Re-list on `IAudioDevices.Changed`.
+- **Recording from a chosen microphone.** Pass an input from `IAudioDevices.GetInputs()` as `AudioRecordingOptions.InputDevice` (or `AudioCaptureOptions.InputDevice` for raw capture); `null` is the system default, and `CurrentInput` reports that default. For a preference order use `InputDevices` (a list: the first connected is used, else the default); it wins over `InputDevice` when it has any entry, and `InputDevice` is a one-item list. The rule is `AudioDevicePreference.Ordered` / `FirstConnected`, used by every platform: never re-implement it. Honoured on macOS (CoreAudio device), Windows (AudioGraph device input node) and Linux (Pulse source / ALSA PCM name); iOS/Mac Catalyst and Android set it as the preferred input. A device unplugged since it was listed falls back to the default instead of failing. Re-list on `IAudioDevices.Changed`.
+- **Playing to a chosen speaker.** `IAudioPlayer.StartAsync(stream, new AudioPlaybackOptions { OutputDevices = [...] }, ct)` (and `PlayAsync` with the same options) plays to the first of `GetOutputs()` connected, else the default: macOS `AVAudioPlayer.CurrentDevice`, Windows `MediaPlayer.AudioDevice`, Android 9+ preferred device, Linux sink by name; ignored on iOS / Mac Catalyst (session route) and the browser. A custom `IAudioPlayer` gets a default implementation that ignores the options.
 - **Bluetooth speaker vs. echo cancellation (iOS):** leave `AudioMonitorOptions.Processing` **null** to route to a Bluetooth A2DP speaker (phone mic + BT output). Enabling processing (AEC) engages iOS's voice-processing unit, which forces Bluetooth onto the low-quality HFP profile — an A2DP-only speaker then drops back to the phone. Only enable processing for phone-speaker output where feedback is a problem.
 - **AirPlay (HomePod / Apple TV) is NOT supported for a live mic** — iOS only permits AirPlay for playback, not while recording. Use Bluetooth for a wireless live PA.
 - **Feedback** (mic hearing the phone speaker) — keep distance, lower `Gain`, or enable AEC (accepting the Bluetooth trade-off). **Always stop the monitor on page-disappear / app-background.**
@@ -1445,5 +1450,13 @@ dotnet add package Shiny.Speech.Typecast         # Typecast TTS provider (TTS on
 - For voice loops (and CarPlay) set `SpeechRecognitionOptions.DeactivateAudioSessionOnStop = false` so `Stop()`
   doesn't deactivate the session between turns; the app deactivates it when the conversation ends. Default is
   `true` (previous behavior). Ignored outside iOS / Mac Catalyst.
+- To listen to a microphone other than the default, set `SpeechRecognitionOptions.InputDevices` to inputs from
+  `IAudioDevices.GetInputs()` in order of preference: the first one connected is used, the default when none is.
+  Honoured by every cloud provider (through `AudioCaptureOptions.InputDevices`) and the native macOS recognizer (the
+  preferred input on iOS / Mac Catalyst); ignored by the Android, Windows and browser recognizers.
+- To speak through a speaker other than the default, set `TextToSpeechOptions.OutputDevices` to outputs from
+  `GetOutputs()`, same rule. Honoured by cloud voices (through `IAudioPlayer.StartAsync(Stream, AudioPlaybackOptions, ...)`),
+  the native macOS synthesizer and the native Windows synthesizer; ignored on iOS / Mac Catalyst (session route),
+  Android and the browser.
 - Don't reference CarPlay types from library code; route handling uses `AVAudioSession` only, so macOS and
   Mac Catalyst builds are unaffected.
