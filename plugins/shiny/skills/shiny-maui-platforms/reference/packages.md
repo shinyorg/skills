@@ -14,7 +14,7 @@ registration methods live in.
 | `Platform.Maui.Web.SkiaSharp` | `net11.0-browser` | SkiaSharp's `SKCanvasView` on the DOM backend | `UseSkiaSharpWeb()` instead of `UseSkiaSharp()` (`Microsoft.Maui.Platform.Web.Hosting`) |
 | `Platform.Maui.Web.Maps` | `net11.0-browser` | MAUI `Map` with Leaflet + OpenStreetMap | `UseMauiMapsWeb()` instead of `UseMauiMaps()` (`Microsoft.Maui.Platform.Web.Hosting`) |
 | `Platform.Maui.TvOS` | `net11.0-tvos` | Apple TV backend | `UseTvOSMauiApp<App>()` (`Microsoft.Maui.Platform.TvOS.Hosting`); app delegate `TvOSMauiApplication` |
-| `Platform.Maui.Essentials.TvOS` | `net11.0-tvos` | tvOS Essentials | `Microsoft.Maui.Essentials.TvOS.EssentialsExtensions.UseTvOSEssentials()` (static, before `CreateBuilder`) |
+| `Platform.Maui.Essentials.TvOS` | `net11.0-tvos` | tvOS Essentials | `builder.UseTvOSEssentials()` (`using Microsoft.Maui.Essentials.TvOS;`) |
 
 ## Skia family (`skia-vX.Y.Z`)
 
@@ -80,6 +80,17 @@ every web head uses `Platform.Maui.Web.Essentials` and `UseWebEssentials()`. Nev
 | `Platform.Maui.Drawn.Impeller` | `net11.0` | `UseDrawnImpeller()` (`Microsoft.Maui.Platform.Drawn.Impeller`) |
 | `Platform.Maui.Drawn.Graphics` | `net11.0` | `UseDrawnGraphics()` (`Microsoft.Maui.Platform.Drawn.Graphics`) |
 | `Platform.Maui.Drawn.DevFlow` | `net11.0` | `AddMauiDevFlowAgent()` (`Microsoft.Maui.Platform.Drawn.DevFlow`) |
+
+## Themes (`themes-vX.Y.Z`, latest 0.1.0-beta)
+
+| Package | TFM | Registration (namespace) |
+|---|---|---|
+| `Platform.Maui.Themes` | `net11.0`, `net11.0-browser` | `UseMauiThemes()`, `MauiThemes.Apply(MauiThemes.Material, app)` (`Platform.Maui.Themes`) |
+| `Platform.Maui.Themes.Skia` | `net11.0` | `UseSkiaThemes()` instead of `UseMauiThemes()` (`Platform.Maui.Themes.Skia`) |
+| `Platform.Maui.Themes.Impeller` | `net11.0` | `UseImpellerThemes()` (`Platform.Maui.Themes.Impeller`) |
+| `Platform.Maui.Themes.Graphics` | `net11.0` | `UseGraphicsThemes()` (`Platform.Maui.Themes.Graphics`) |
+
+Themes: `Cupertino`, `Material`, `Fluent`, `Adwaita`, `MacOS`, `HighContrast` (or `null` for none); docs in `docs/themes`.
 
 ## Shiny controls for these backends (`controls-vX.Y.Z`, latest 1.0.0-beta.1)
 
