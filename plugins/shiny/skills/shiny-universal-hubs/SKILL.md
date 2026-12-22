@@ -1,6 +1,6 @@
 ---
 name: shiny-universal-hubs
-description: Generate code using Shiny.UniversalHubs - SignalR style hubs between nearby devices over any transport (Bluetooth LE, HTTP over WebSockets or Server-Sent Events + POST with mDNS and tunnels, Apple MultipeerConnectivity, Google Nearby Connections, or your own), with a source generated client proxy, typed pushes, client calls (the host awaits a client's answer), users, groups, streaming, contract export, per hub transports, serializers and BLE services, transport priority and runtime enable/disable, resume, file transfers, media channels (live audio/video packet pipes) and dynamic hubs
+description: Generate code using Shiny.UniversalHubs - SignalR style hubs between nearby devices over any transport (Bluetooth LE, HTTP over WebSockets or Server-Sent Events + POST with mDNS and tunnels, Apple MultipeerConnectivity, Google Nearby Connections, or your own), with a source generated client proxy, typed pushes, client calls (the host awaits a client's answer), users, groups, streaming, contract export, per hub transports, serializers and BLE services, transport priority and runtime enable/disable, resume, file transfers, media channels (live audio/video packet pipes), dynamic hubs, client factories (several connections to one hub contract), real-time games (Shiny.UniversalHubs.Games - one object per match, ticks, players, join codes, the host's clock, interpolation) and a multi-hop mesh (Shiny.UniversalHubs.Mesh - signed broadcasts with catch-up, acked direct messages, requests, files and media channels across hops)
 auto_invoke: true
 triggers:
   - universal hubs
@@ -56,8 +56,35 @@ triggers:
   - Clients.User
   - Clients.Users
   - GetUserId
+  - hub authentication
+  - hub access token
+  - AccessToken
+  - AllowUnencryptedToken
+  - IHubAuthenticator
+  - HubSignIn
+  - RequireUser
+  - hub permissions
+  - hub authorization
+  - HubRequires
+  - IHubAuthorizer
+  - hub filter
+  - IHubFilter
+  - hub pairing
+  - pair devices
+  - encrypt Bluetooth
+  - RequirePairing
+  - IHubPairings
+  - PairedDevice
+  - IHubKeyStore
+  - HubKeyFiles
+  - Context.User
   - UserId
   - DisconnectUser
+  - HubDevice
+  - Context.Device
+  - ConnectionsOf
+  - same device several hubs
+  - which hubs is this device connected to
   - AcceptAsync
   - HttpHostTransport.AcceptAsync
   - ExternalServer
@@ -155,6 +182,8 @@ triggers:
   - ble advertisement overflow
   - IHubSerializer
   - JsonHubSerializer
+  - MessagePackHubSerializer
+  - Shiny.UniversalHubs.MessagePack
   - serializer mismatch
   - HubException
   - HubRemoteException
@@ -203,7 +232,74 @@ triggers:
   - SUH009
   - SUH010
   - SUH011
+  - SUH012
+  - SUH013
+  - SUH014
+  - SUH015
+  - SUH016
+  - HubFile
+  - HubMedia
+  - HubMediaMode
+  - IHubMediaRooms
+  - upload a file to a hub
+  - download a file from a hub
+  - group call over a hub
+  - client streaming
+  - IAsyncEnumerable hub argument
+  - HubDelivery
+  - one-way hub call
+  - fire and forget hub method
+  - latest state only
+  - MaxMessagesPerSecond
+  - hub compression
+  - Compress hub messages
   - MaxMessageSize
+  - AddUniversalHubClientFactory
+  - IUniversalHubClientFactory
+  - several connections to one hub
+  - Shiny.UniversalHubs.Mesh
+  - mesh
+  - mesh network
+  - multi-hop
+  - multi hop messaging
+  - off-grid messaging
+  - relay messages between devices
+  - IMesh
+  - MeshIdentity
+  - MeshBuilder
+  - MeshOptions
+  - MeshContract
+  - MeshNode
+  - MeshDirect
+  - MeshBroadcast
+  - MeshAll
+  - ITwoWayTransportBuilder
+  - HubDiagnostics
+  - MaxConcurrentCalls
+  - CallsInOrder
+  - AllowedOrigins
+  - IMeshTrust
+  - end-to-end encryption between devices
+  - MeshDeliveryException
+  - MeshRequestException
+  - MeshProtocol
+  - server.Mesh
+  - Shiny.UniversalHubs.Games
+  - multiplayer game
+  - real-time game
+  - game loop
+  - game tick
+  - HubGame
+  - AddGame
+  - TickRate
+  - HoldDroppedPlayers
+  - CreateMatch
+  - JoinMatch
+  - join code
+  - IGameMatches
+  - Interpolator
+  - HubClock
+  - client.Clock
 ---
 
 # Shiny.UniversalHubs
@@ -230,6 +326,8 @@ full API.
 | `Shiny.UniversalHubs.Http` | `UseHttp` - a WebSocket per hub connection on Shiny.Net.HttpServer, mDNS, tunnels; `UseHttpSse` - the same over Server-Sent Events + POSTs (no WebSockets). Replaces the HttpServer Switchboard |
 | `Shiny.UniversalHubs.Multipeer` | `UseMultipeer` - Apple only (iOS, Mac Catalyst, macOS) |
 | `Shiny.UniversalHubs.Nearby` | `UseNearby` - Android, iOS, macOS |
+| `Shiny.UniversalHubs.Mesh` | `server.Mesh<IChat, ChatNode>(...)` / `IMesh` - a multi-hop mesh over the transports above (net11.0) |
+| `Shiny.UniversalHubs.Games` | `server.AddGame<ArenaGame>(...)` / `HubGame<TContract, TPlayer>` - real-time games (net11.0) |
 
 Projects that declare contracts or hubs get the generator from the `Shiny.UniversalHubs` package.
 
@@ -241,6 +339,7 @@ public interface IGameHub
 {
     Task<bool> Move(int cell);                                   // Task or Task<T>, optional trailing CancellationToken
     IAsyncEnumerable<Score> Scores(CancellationToken ct);        // streaming
+    void Cheer(string emoji);                                    // one-way: nothing comes back
     event Action<GameState> StateChanged;                        // host -> client push (Action / Action<...>)
     Func<string, Task<bool>> Confirm { get; set; }               // client call: host asks, client answers
 }
@@ -254,6 +353,7 @@ public class GameHub(IGameStore store) : UniversalHub<IGameHub>   // new instanc
     }
 
     public async IAsyncEnumerable<Score> Scores([EnumeratorCancellation] CancellationToken ct) { yield break; }
+    public void Cheer(string emoji) { }
 
     public override Task OnConnectedAsync(HubConnection connection) => Task.CompletedTask;
     public override Task OnDisconnectedAsync(HubConnection connection, HubDisconnect disconnect) => Task.CompletedTask;
@@ -264,8 +364,51 @@ public class GameHub(IGameStore store) : UniversalHub<IGameHub>   // new instanc
   (`All`, `Others`, `Caller`, `Client(id)`, `Group(name)`, ...), `this.Groups`, `this.Connection`.
 - Keep state in singletons or `Context.Items` - hub instances don't live between calls.
 - Outside a hub: inject `IHubContext<GameHub>` (`Clients`, `Groups`, `ConnectedClients`, `Disconnect`, `Start`, `Stop`,
-  `ClientConnected/Disconnected`, `MediaChannelOpened`).
+  `ClientConnected/Disconnected`).
 - Method, event and client call names travel on the wire - renaming one breaks deployed clients.
+
+### One-way calls and state (games, cursors, sensors)
+
+```csharp
+void Fire(int tick);                                                        // one-way: no answer, always arrives, in order
+[HubDelivery(HubDelivery.Latest)] void Steer(float x, float y);             // only the newest matters
+[HubDelivery(HubDelivery.Latest, Key = 0)] event Action<int, Pos> Moved;    // the newest per value of argument 0
+```
+
+- `void` = one-way call. The hub implements it as `void` or `Task` (use `Task` when it awaits, never `async void`), with an
+  optional `CancellationToken` on the hub only. Failures are logged on the host and never reach the client.
+- `HubDelivery.Reliable` (default), `Latest`, `Unreliable` (same as `Latest` today). Use `Latest` for anything sent many times
+  a second where an old value is worthless; never for something that must arrive (a shot, a chat line).
+- `[HubDelivery]` goes on `void` methods and events only. `Key` = the index of an argument that says which thing the message
+  is about: a number, string, enum or Guid.
+- `Latest` calls without a link are dropped; other one-way calls throw `HubDisconnectedException`. State pushes aren't held
+  for resume. A client over `UniversalServerOptions.MaxQueuedBytes` (8 MB) is disconnected as `TooSlow`.
+- Replaced over HTTP / SSE / the BLE L2CAP link. Multipeer, Nearby and BLE GATT deliver it like anything else.
+
+### Files, media, client streams
+
+Arguments and results of hub methods, on every transport, nothing to enable:
+
+```csharp
+Task<string> Upload(HubFile photo, string album);
+Task<HubFile> Download(string id);
+Task<HubMedia> JoinCall(string callId);
+Task<int> Track(IAsyncEnumerable<GpsPoint> points);          // client stream
+IAsyncEnumerable<string> Transcribe(IAsyncEnumerable<byte[]> audio, CancellationToken ct);
+```
+
+- `HubFile.FromPath(path, contentType?, properties?)` / `FromStream(stream, name, length?, ...)`; read with `OpenRead()` or
+  `SaveTo(path)`, once; `Progress` (event), `Completion`. Dispose a received one (`await using`).
+- Refuse a file by throwing `HubException` before reading: nothing is sent. Never store it under the sender's `Name`.
+- Files from a path or a seekable stream carry on after a dropped link, with their call. Streams and media don't.
+- `HubMedia` modes: `Live` (default, drops the oldest, raises `Dropped`), `Reliable`. `Send`, `Receive()` ->
+  `HubMediaPacket(From, Data)`, `RelayTo(other)`, `Completion`.
+- Group call: inject `IHubMediaRooms`, `return Task.FromResult(rooms.Get(callId).Join(this.Context.ConnectionId));`
+- Limits: `hub.Files(maxSize)` (100 MB, null = none), `hub.Media(maxPacketSize, maxOpen)` (64 KB, 4).
+- One file and one stream per call. Not inside other types, not in events or `void` methods (SUH013). Client calls can take
+  and return files and media, not streams.
+- Do NOT generate `EnableFileTransfers`, `AuthorizeFile`, `UploadFile`, `DownloadFile`, `EnableMediaChannels`,
+  `OpenMediaChannel`, `MediaChannelOpened`: obsolete in v4.
 
 ### Client calls (host -> client with an answer)
 
@@ -280,12 +423,37 @@ public class GameHub(IGameStore store) : UniversalHub<IGameHub>   // new instanc
 
 ### Users
 
+- Signing in, every transport: client `o.AccessToken(ct => auth.GetToken(ct))` (null = nobody); host
+  `server.Authenticate(async (token, ct) => principalOrNull)` (or an `IHubAuthenticator`; return `new HubSignIn(user, expires)`
+  to set the expiry, else the `exp` claim); `hub.RequireUser()`. Hub: `Context.User` (`ClaimsPrincipal?`). The identity needs an
+  authentication type. Tokens never go over unencrypted links (plain http on a LAN, GATT) without `o.AllowUnencryptedToken()`:
+  recommend https rather than that. Expired without a new token (or one for another user) -> `HubDisconnectReason.SignInExpired`; a user with no NameIdentifier / `sub` / name can never renew or resume. Do NOT put tokens in
+  `HubConnectOptions.Properties`.
+- Pairing (no server, any transport, all traffic encrypted): both sides `Pairing(p => p.Confirm((device, code, ct) => ask))` on the
+  server builder and client options, `hub.RequirePairing()`, and an `IHubKeyStore` in the container on both (over MAUI
+  `SecureStorage` on phones, `HubKeyFiles(folder)` on desktop). NEVER return true from Confirm without a person comparing the code.
+  A client with Pairing refuses hosts that can't pair. Hub: `Context.UserId` = the device's proven id, `Context.User.Identity.Name`
+  = its self-chosen name. `IHubPairings.GetAll()` / `Forget(id)`. Failures throw `HubPairingException`. Not in a browser: use https.
+  Pick it over `SecureL2CapLink` when identity matters; pick TLS + tokens when there is a server and accounts.
 - `server.Configure(o => o.GetUserId = c => ...)` runs once per connection (before `OnConnectedAsync`); default = the
   authenticated `ClaimsPrincipal` name (HTTP request user, both HTTP transports), null on BLE/Multipeer/Nearby - derive it
   there from `c.Client.Properties` (handshake properties). Throwing refuses the client.
 - `Clients.User(id)`, `Clients.Users(a, b)` (case-sensitive, every transport), `Context.UserId`,
   `HubConnection.UserId`, `HubConnectedClient.UserId`, `IHubContext.DisconnectUser(id, reason)` (returns the count).
 - `IHubContext.Disconnect(c => ..., reason)` closes every connection a predicate picks (returns the count).
+
+### Who may call what (permissions and filters)
+
+- `[HubRequires("chat.kick")]` (permission) / `[HubRequires(Role = "admin")]` (role of `Context.User`) on the hub class or its
+  methods, NEVER on the contract. Several: all hold. Permissions need `server.Authorize((call, permission, ct) => ValueTask<bool>)`,
+  `Authorize<T>()` or `Authorize(sp => ...)` with an `IHubAuthorizer`; registration throws without one. Asked at every call, so cache.
+  Refused -> `HubRemoteException` with `RemoteErrorType == HubRemoteException.NotAllowed`. Dynamic hubs:
+  `new DynamicHubDefinition("x").Requires(method, permission, role)` (null method = all).
+- Checks that depend on the arguments go in the method: throw a `HubException`.
+- `server.Filter<T>()` (every hub) / `hub.Filter<T>()`, or a factory, or `async (context, next) => ...`: an `IHubFilter` around every
+  call, one-way call and stream, after `[HubRequires]`. One instance, thread safe. Call `next(context)` once; throw to refuse. Has
+  `Hub`, `Method`, `IsStream`, `Client`, `User`, `Transport`, `Services`, `CancellationToken`, not the arguments. Don't use one for
+  who gets in (that's `Accept`), or on a hub with high-rate game input.
 
 ### Who gets in (accept / authentication)
 
@@ -338,7 +506,7 @@ copy (generic, nested, abstract, base class, name clash).
 
 ```csharp
 services.AddUniversalServer(server => server
-    .Configure(o => { o.LocalName = "Host"; o.EnableFileTransfers(dir); o.EnableMediaChannels(); })
+    .Configure(o => { o.LocalName = "Host"; })
     .Multipeer("mygame-mc")
     .Nearby("com.mycompany.mygame")
     .AddHub<GameHub>("game", hub => hub
@@ -360,6 +528,25 @@ Rules:
 - A transport that can't start is skipped while another starts; one the platform lacks reports `IsSupported = false`.
 - In a hub: `connection.Transport is BleHostTransport`, `connection.Peripheral()`, `connection.HttpContext()`,
   `connection.MultipeerPeer()`, `connection.NearbyPeer()`.
+- One device, several hubs: `Context.Device` (`HubDevice`: `Id`, `IsPaired`, `RadioId`) and
+  `host.ConnectionsOf(device)` (inject `IUniversalHubHost`) for the hubs it has open here. Paired = proven, every transport;
+  BLE (`ble:{central}`, L2CAP and GATT alike) and Nearby (`nearby:{endpoint}`) = the radio's word; HTTP and Multipeer = null.
+
+### Limits, errors, metrics
+- `hub.MaxConcurrentCalls(16)` (default, per client; next 64 wait, then `HubRemoteException.TooManyCalls`),
+  `hub.Compress<HttpHostTransport>(minSize: 1024)` (Deflate for calls, results and pushes over one transport, both ways;
+  off by default; never files or media; not for hubs that send a secret beside text a stranger chose),
+  `hub.MaxConcurrentStreams(16)`, `hub.MaxMessagesPerSecond(100)` (off by default; one-way calls past it are dropped), `hub.CallsInOrder()` (one at a time, in order; don't await something that needs another
+  call from the same client).
+- **Throw `HubException` for anything a client should read.** Other exceptions reach it as `HubCallFailed` with an id from the
+  host's log - also from `OnConnectedAsync`, `OnRenamedAsync`, `GetUserId`. `hub.DetailedErrors()` for development only.
+- A hub with no acceptor and no `ValidateClient` logs a warning at start; `hub.AllowAnyone()` when that is intended.
+- `UniversalServerOptions.HandshakeTimeout` (10 s) and `MaxPendingHandshakes` (32) bound connections that never hand-shake.
+- Malformed messages are the library's to refuse. Argument values are the hub's: a client can send anything the type allows,
+  `null` included, so check them as in a web API.
+- Web pages from another origin get 403: `server.Http(o => o.AllowedOrigins("https://app.example.com"))` (a Blazor dev server
+  needs it), `AllowAnyOrigin()`. Native apps aren't affected. Applies to `AcceptAsync` / `OpenAsync` too.
+- OpenTelemetry: `AddMeter(HubDiagnostics.Name)`, `AddSource(HubDiagnostics.Name)`.
 
 ### BLE specifics
 
@@ -429,15 +616,123 @@ await client.Disable<BleClientTransport>();       // Enable / Solo / IsEnabled /
 
 - Connect tries the host's transports in priority order; refusals (full, ValidateClient, serializer mismatch) are not
   retried. `Allow<T>()` restricts, `Only<T>()` = just that one.
-- `client.Transport` is the transport in use; `Status`, `StatusChanged`, `Disconnected`, `Rename`, `UploadFile`,
-  `DownloadFile`, `OpenMediaChannel` work on every transport.
+- `client.Transport` is the transport in use; `Status`, `StatusChanged`, `Disconnected`, `Rename`, files and
+  media work on every transport.
 - HTTP client options: `UseHttp(type, h => { h.ConnectTimeout; h.RediscoverTimeout; h.MessageHandlerFactory; h.MaxMessageSize; })`.
+- Several connections to one contract (one per host): `services.AddUniversalHubClientFactory<IGameHub>("game", o => ...)`,
+  then `IUniversalHubClientFactory<IGameHub>.Create()` - a new client with its own transports each call. Disconnect each
+  when done.
+
+## Games (Shiny.UniversalHubs.Games)
+
+For anything that moves on by itself or keeps state for a whole session, use a `HubGame` instead of a hub plus a singleton
+with locks. One instance per match, from its first client to its last.
+
+```csharp
+public class ArenaGame : HubGame<IArena, Player>              // Player: a class of the app's, never sent to anyone
+{
+    readonly World world = new();                             // state in plain fields, no locks
+
+    public Task<Welcome> Join(string name)
+    {
+        this.Player = this.world.Spawn(name);                 // connecting makes nobody a player, setting this does
+        return Task.FromResult(new Welcome(this.Player.Id, this.TickRate));
+    }
+
+    public void Steer(Steering input) => this.Player.Input = input;
+
+    protected override void OnTick(GameTick tick)
+    {
+        this.world.Step(tick.Delta);
+        this.Clients.All.World(this.world.Snapshot(tick.Time));
+    }
+
+    protected override void OnPlayerDropped(Player player) => player.Input = default;
+    protected override void OnPlayerLeft(Player player) => this.world.Remove(player);
+}
+
+server.AddGame<ArenaGame>("arena", game => game
+    .TickRate(30).MaxClients(8).HoldDroppedPlayers(TimeSpan.FromSeconds(15))
+    .Serializer(new MessagePackHubSerializer())
+    .UseHttp("_arena._tcp"));
+// several matches: .Matches(50), then client.CreateMatch(host) -> code, client.JoinMatch(host, code)
+
+var view = new Interpolator<Snapshot>(client.Clock, Snapshot.Lerp, x => x.Time);   // client: draw view.Now at every frame
+client.Hub.World += view.Add;
+```
+
+- Use `AddGame`, not `AddHub`, for a `HubGame`; `TickRate`, `HoldDroppedPlayers` and `Matches` throw on anything else.
+- Contract: input as `void` + `[HubDelivery(HubDelivery.Latest)]`, state events `Latest`, one-off actions plain `void`.
+- Never block, never `ConfigureAwait(false)` in a game. After an await other calls and ticks have run: check again.
+- Move by `tick.Delta` (missed ticks aren't replayed) and cap it; stamp snapshots with `tick.Time`, not the time of day.
+- Don't guard methods against players who haven't joined: reading `Player` stops such a call.
+- Set up in `OnStarted`, not the constructor, whatever needs `Clients`, `Match` or `TickRate`.
+- From outside: `IGameMatches<ArenaGame>` (`All`, `Run(code, game => ...)`, `End(code)`), the code is "" without `Matches`.
+- HTTP for real-time. SSE, Multipeer, Nearby and BLE run the same game at lower rates; BLE is for turn-based games.
+
+## Mesh (Shiny.UniversalHubs.Mesh)
+
+Devices out of each other's range talk through the ones between them. Every node hosts the mesh's link hub and dials a
+few neighbours; messages hop from neighbour to neighbour, signed by their author.
+
+```csharp
+[MeshContract]
+public interface IChat
+{
+    Task Post(string text);                                        // everyone, or one node
+    [MeshDirect] Task Note(string text);                           // one node only
+    [MeshBroadcast(MaxHops = 2, CatchUp = false)] Task Typing();   // goes 2 links, and isn't kept for late comers
+    Task<Pong> Ping();                                             // one node: it answers,
+    Task Photo(HubFile photo);                                     // or takes a file
+    Task Call(HubMedia media);                                     // or media
+}
+
+public class ChatNode(ChatStore store) : MeshNode<IChat>           // what this device does; a new one per message, like a hub
+{
+    public Task Post(string text) => store.AddPost(this.Context.NodeId, text, this.Context.Hops);
+    public Task Note(string text) => this.Sender.Note("Got it");   // also this.All, this.Node(id), this.Mesh
+    ...
+}
+
+services.AddUniversalServer(server => server
+    .Mesh<IChat, ChatNode>("fieldnet", mesh => mesh                // each transport once: it hosts and connects
+        .UseHttp().UseMultipeer().UseNearby().UseBluetoothLE()));
+
+await mesh.Start();                                                // IMesh
+await mesh.All<IChat>().Post("Anyone at camp 2?");
+var bob = mesh.Node<IChat>(bobsNodeId);
+await bob.Note("On my way");                                       // done once Bob's device has it
+var pong = await bob.Ping();
+await bob.Photo(HubFile.FromPath(path));
+```
+
+- `MeshNode<T>` has `Context` (`NodeId`, `Hops`, `Sent`, `IsBroadcast`), `Sender`, `All`, `Node(id)`, `Mesh`. State goes in a singleton.
+- Contract methods return `Task` / `Task<T>`, token last. No `void`, events, properties or `IAsyncEnumerable`. A result, `HubFile`
+  or `HubMedia` means one node only; the others are also on `mesh.All<T>()`, unless `[MeshDirect]`.
+- Optional: `.Configure(o => ...)`, `.Serializer(...)` (one for the whole mesh, default the app's JSON - register the types' context with
+  `Json.AddContext`), `.Identity(...)` (default: kept in `IHubKeyStore`, else a file), `.Trust<T>()`. One mesh per server.
+- Names from the mesh name (max 12 characters): iOS `NSBonjourServices` needs `_{name}._tcp`, `_{name}-mc._tcp`, `_{name}-mc._udp`, and for
+  Nearby `NearbyProtocol.BonjourServices(serviceId)`. `UseNearby` defaults to the app's id: pass one when it differs between platforms.
+- Calls to one node are always encrypted end to end; broadcasts never are. Don't broadcast secrets.
+- `MeshDeliveryException` = not reached within `DeliveryTimeout`; `MeshRequestException` = the method threw. Only a `HubException`'s message travels.
+- An author's messages start in order and may overlap. Late joiners catch up on broadcasts (`StoreCapacity`, `StoreLifetime`).
+- Who may link is the server's acceptor (the dialer's node id is in the `mesh.node` handshake property, proven after).
+- A custom transport joins a mesh with an extension method on `ITwoWayTransportBuilder` that calls `AddTransport(hub => ..., client => ...)`.
 
 ## Serializers
 
 `IHubSerializer` (`Name`, `Serialize<T>`, `Deserialize<T>`); default `JsonHubSerializer` ("json", Shiny's AOT JSON - add
-your `JsonSerializerContext` with `Json.AddContext(...)`). Per hub: `hub.Serializer(x)`; per client: `o.Serializer(x)`.
-Names must match or the handshake refuses. Dynamic hubs are JSON.
+your `JsonSerializerContext` with `Json.AddContext(...)`). Per transport: `hub.Serializer<BleHostTransport>(x)` +
+`o.Serializer<BleClientTransport>(x)`; per hub: `hub.Serializer(x)` + `o.Serializer(x)`; or the app's, from DI.
+
+- Negotiated by `Name` at connect: client offers transport's, own, app's, JSON; the host picks the first it has. JSON is
+  always there, so nothing is refused between v4 apps. With `UseHttp(serverSentEvents: true)` set it for `HttpHostTransport`
+  and `HttpSseHostTransport`. A serializer for a transport that isn't set up throws at registration.
+- MessagePack: package `Shiny.UniversalHubs.MessagePack`, `new MessagePackHubSerializer()`. Contract types need
+  `[MessagePackObject]` + `[Key(n)]` (`[property: Key(0)]` on records); root-only types (`List<Player>`, `Player[]`) need
+  `[MessagePackSerializable<List<Player>>] partial class Roots;`. Keep the JSON context too: it is the fallback.
+- Client calls (`await Clients.Caller.X()`) inside `OnConnectedAsync` throw for a client that offered several formats.
+- Dynamic hubs are JSON.
 
 ## Resume, disconnects, files, media
 
@@ -445,13 +740,9 @@ Names must match or the handshake refuses. Dynamic hubs are JSON.
   replayed (`ResumeBufferSize` 128). Client status `Reconnecting` meanwhile; `AutomaticReconnect` on the client options.
 - `HubDisconnect(Reason, Message)`: `ClientDisconnect`, `ClientTimeout`, `ServerDisconnect`, `ServerShutdown`,
   `ConnectionFailed`.
-- Files: `o.EnableFileTransfers(dir, ft => ...)` + `o.AuthorizeFile` (all transports); client `UploadFile`,
-  `UploadStream`, `DownloadFile` -> `HubFileTransferResult`, progress `HubTransferProgress`.
 - Link quality: `client.MeasureLatency()` / `Latency` / `LatencyChanged` on every transport (or
   `o.LatencyInterval = TimeSpan.FromSeconds(2)` at registration; off by default); `client.ReadSignalStrength()` is dBm
   over BLE, null elsewhere; `host.SignalStrength` at discovery. `CanMeasureLatency` is false for hosts before 3.1.
-- Media channels: `o.EnableMediaChannels(maxPacketSize)`; `client.OpenMediaChannel()` -> `IHubMediaChannel`
-  (`Send`, `Receive`, `Completion`); host `IHubContext.MediaChannelOpened`.
 
 ## Dynamic hubs
 
@@ -470,7 +761,7 @@ await client.Hub.Invoke("Answer", [json]);
 | Id | Meaning |
 |---|---|
 | SUH001 | The hub doesn't implement a contract method |
-| SUH002 | Unsupported hub method return type (use Task, Task<T>, IAsyncEnumerable<T>) |
+| SUH002 | Unsupported hub method return type (use void, Task, Task<T>, IAsyncEnumerable<T>) |
 | SUH003 | Hub methods can't be overloaded |
 | SUH004 | Unsupported hub event (use Action / Action<...>) |
 | SUH005 | The hub's contract isn't marked [UniversalHubContract] |
@@ -480,6 +771,11 @@ await client.Hub.Invoke("Answer", [json]);
 | SUH009 | A contract member name collides with the generated proxy (Hub, OnPush, ...) or is used twice (method, event, client call) |
 | SUH010 | Unsupported client call (needs get/set, a delegate returning Task / Task<T>, by-value parameters, token last) |
 | SUH011 | (warning) A type left out of an exported contract - the client declares it itself |
+| SUH012 | `[HubDelivery]` that makes no sense: on a method that returns something, a `Key` with `Reliable`, or a `Key` that isn't an argument of a number, string, enum or Guid type |
+| SUH013 | A `HubFile`, `HubMedia` or stream where it can't work: inside another type, in an event or `void` method, two files or streams in one call, a stream inside a `Task` |
+| SUH014 | A member a mesh contract can't have: an event, property, `void` method or stream |
+| SUH015 | `[MeshBroadcast]` with `[MeshDirect]`, on a method only one node can take, or `MaxHops` outside 1-255 |
+| SUH016 | `[HubRequires]` that would do nothing: on a contract, a class that isn't a hub, a method no client can call, or without a permission or role |
 
 ## Platform setup
 
