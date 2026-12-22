@@ -27,7 +27,7 @@ triggers:
 
 # Shiny.BluetoothLE.Hubs - retired
 
-Shiny.BluetoothLE.Hubs no longer ships on its own. Its hubs, generator, files and media channels live in
+Shiny.BluetoothLE.Hubs no longer ships on its own. Its hubs, generator, files and media live in
 **Shiny.UniversalHubs**, and Bluetooth LE is one transport among several: **Shiny.UniversalHubs.BluetoothLE**. Write new
 code with the `shiny-universal-hubs` skill; use this one to translate old code.
 
@@ -63,7 +63,7 @@ services.AddUniversalHubClient<IGameHub>("game", o => o.UseBluetoothLE(serviceUu
 | `IBleHubClient<T>` / `IBleHubConnection` | `IUniversalHubClient<T>` / `IHubConnection` |
 | `IBleHubSerializer` | `IHubSerializer` (now has a `Name`) |
 | `BleHubException`, `BleHubRemoteException`, `BleHubDisconnectedException` | `HubException`, `HubRemoteException`, `HubDisconnectedException` |
-| `IBleHubMediaChannel` | `IHubMediaChannel` |
+| `IBleHubMediaChannel`, L2CAP file transfers | `HubMedia` and `HubFile`, as arguments and results of hub methods |
 | `BleHubClientStatus`, `BleHubProtocolOptions`, `BleHubConnectedClient` | `HubClientStatus`, `HubProtocolOptions`, `HubConnectedClient` |
 | `client.Peripheral` | `client.Peripheral()` |
 | one service UUID for every hub | each hub's own (`UseBluetoothLE(service, characteristic, advertise)`), 16/32-bit UUIDs allowed |
