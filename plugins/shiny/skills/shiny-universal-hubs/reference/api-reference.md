@@ -112,8 +112,6 @@ public interface IHubContext<THub> where THub : class
     Task Disconnect(string connectionId, string? reason = null);
     Task<int> DisconnectUser(string userId, string? reason = null);    // every connection of the user
     Task<int> Disconnect(Func<HubConnectedClient, bool> predicate, string? reason = null);   // every connection it picks, held ones too (revoke a device); default-implemented for other implementations
-    event EventHandler<HubMediaChannelEventArgs>? MediaChannelOpened;
-    IHubMediaChannel? GetMediaChannel(string connectionId);
     // generated: context.Clients => IHubClients<HubPush<TContract>>
 }
 
@@ -170,22 +168,7 @@ public class UniversalServerOptions
     public TimeSpan AcceptTimeout { get; set; } = 30s;                  // the acceptor's limit, then refused; <= 0 waits
     public TimeSpan HandshakeTimeout { get; set; } = 10s;               // a peer that never hand-shakes is dropped; <= 0 waits
     public int MaxPendingHandshakes { get; set; } = 32;                 // per hub over HTTP and GATT, per transport otherwise
-    public Func<UniversalHubFileRequest, bool>? AuthorizeFile { get; set; }
-    public HubFileTransferOptions? FileTransfers { get; }
-    public UniversalServerOptions EnableFileTransfers(string rootDirectory, Action<HubFileTransferOptions>? configure = null);
-    public HubMediaChannelOptions? MediaChannels { get; }
-    public UniversalServerOptions EnableMediaChannels(int maxPacketSize = 128 * 1024);
 }
-
-public class HubFileTransferOptions(string rootDirectory)
-{
-    public string RootDirectory { get; }
-    public bool AllowUploads { get; set; } = true;
-    public bool AllowDownloads { get; set; } = true;
-    public bool OverwriteExistingUploads { get; set; } = true;
-    public long? MaxUploadSize { get; set; }
-}
-public sealed record UniversalHubFileRequest(HubTransferDirection Direction, string FileName, long? Size, HubConnectedClient? Client);
 
 // who gets in: called by every transport before a hub session exists
 public interface IHubAcceptor
@@ -232,8 +215,6 @@ public interface IUniversalHubHost
     event EventHandler? RunningChanged;
     Task Rename(string? localName, CancellationToken cancellationToken = default);
     IReadOnlyList<HubDeviceConnection> ConnectionsOf(HubDevice? device); // a device's connections across this host's hubs (internal hubs left out)
-    event EventHandler<HubFileTransferredEventArgs>? FileTransferred;
-    event EventHandler<HubFileProgressEventArgs>? FileTransferProgress;
     Task<HubAcceptResult> Accept(HubAcceptContext context, CancellationToken cancellationToken = default);   // the app's acceptor, for a custom transport
 }
 
@@ -362,7 +343,6 @@ public interface IHubEndpoint
     Task<string?> Rename(string connectionId, string? name, CancellationToken cancellationToken);
     Task Disconnect(string connectionId, HubDisconnect disconnect);
     HubConnectedClient? FindClient(string connectionId);
-    bool MediaChannelOpened(string connectionId, IHubMediaChannel channel);
 }
 
 public interface IHubPeerChannel
@@ -406,12 +386,7 @@ public interface IHubConnectionTransport          // one connection's link
     IAsyncEnumerable<ReadOnlyMemory<byte>> Stream(string method, byte[] arguments, CancellationToken cancellationToken);
     void Send(string method, byte[] arguments, HubMessageDelivery delivery);  // one-way; default: Invoke, answer ignored
     Task Rename(string? name, CancellationToken cancellationToken);
-    bool CanTransferFiles { get; }
-    Task<HubFileTransferResult> Upload(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken);
-    Task<HubFileTransferResult> Download(string remoteFileName, Stream destination, IProgress<HubTransferProgress>? progress, CancellationToken cancellationToken);
     Task Close(CancellationToken cancellationToken);
-    bool CanOpenMediaChannel { get; }
-    Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken);
     bool CanPing => false;                                                    // default: no latency
     Task<TimeSpan?> Ping(CancellationToken cancellationToken);                // one round trip; the host's clock, null when it doesn't send one
     Task<int?> ReadSignalStrength(CancellationToken cancellationToken);        // default: null (dBm when the link is a readable radio)
@@ -455,12 +430,6 @@ public interface IHubConnection
     event EventHandler<string?>? HostRenamed;
     Task Disconnect();
     Task Rename(string? name, CancellationToken cancellationToken = default);
-    bool CanTransferFiles { get; }
-    Task<HubFileTransferResult> UploadFile(string localFilePath, string? remoteFileName = null, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default);
-    Task<HubFileTransferResult> UploadStream(Stream source, long length, string remoteFileName, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default);
-    Task<HubFileTransferResult> DownloadFile(string remoteFileName, string localFilePath, IProgress<HubTransferProgress>? progress = null, CancellationToken cancellationToken = default);
-    bool CanOpenMediaChannel { get; }
-    Task<IHubMediaChannel> OpenMediaChannel(CancellationToken cancellationToken = default);
     bool CanMeasureLatency { get; }                  // false for hosts before 3.1 and transports without pings
     TimeSpan? Latency { get; }                       // the last round trip, null until measured / while disconnected
     event EventHandler<TimeSpan>? LatencyChanged;
@@ -577,25 +546,8 @@ ValueTask SendLane(HubLaneMessage message);        // done once the payload may 
 // and hands arrivals, in order, to IHubEndpoint.LaneReceived / IHubConnectionTransportEvents.LaneReceived
 ```
 
-Everything below is obsolete (the API before `HubFile` / `HubMedia`), kept for v4:
-
 ```csharp
-public enum HubTransferDirection { Upload, Download }
-public sealed record HubFileTransferResult(HubTransferDirection Direction, string FileName, long BytesTransferred, TimeSpan Elapsed);
-public sealed record HubTransferProgress(long BytesPerSecond, long? BytesToTransfer, long BytesTransferred) { public double? Fraction { get; } }
-public sealed record HubFileTransferredEventArgs(HubConnectedClient? Client, string PeerIdentifier, HubTransferDirection Direction, string FileName, string LocalFilePath, long BytesTransferred, TimeSpan Elapsed);
-public sealed record HubFileProgressEventArgs(HubConnectedClient? Client, string PeerIdentifier, HubTransferDirection Direction, string FileName, HubTransferProgress Progress);
-
-public interface IHubMediaChannel : IAsyncDisposable
-{
-    string? ConnectionId { get; }
-    int MaxPacketSize { get; }
-    bool IsOpen { get; }
-    ValueTask Send(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default);
-    IAsyncEnumerable<ReadOnlyMemory<byte>> Receive(CancellationToken cancellationToken = default);   // one reader
-    Task Completion { get; }
-}
-public sealed record HubMediaChannelEventArgs(HubConnectedClient Client, IHubMediaChannel Channel);
+public sealed record HubTransferProgress(long BytesPerSecond, long? BytesToTransfer, long BytesTransferred) { public double? Fraction { get; } }   // HubFile.Progress
 ```
 
 ## Bluetooth LE (`Shiny.UniversalHubs.BluetoothLE`)
@@ -610,11 +562,8 @@ definition.UseBluetoothLE(string characteristicUuid, string? serviceUuid = null,
 public sealed class BluetoothLETransportOptions
 {
     public TimeSpan ClientSweepInterval { get; set; } = 10s;
-    public bool SecureFileTransfers { get; set; }
-    public bool SecureMediaChannels { get; set; }
-    public L2CapTransferOptions? FileTransfer { get; set; }
     public string? DynamicServiceUuid { get; set; }
-    public bool L2CapLink { get; set; } = true;        // serve the L2CAP link; off by itself with an IBleFileHandler
+    public bool L2CapLink { get; set; } = true;        // serve the L2CAP link
     public bool SecureL2CapLink { get; set; }
 }
 
@@ -624,12 +573,11 @@ public sealed class BleClientOptions
 }
 // The L2CAP link: one L2CAP channel per device carries every hub connection to it (the peer-link session - calls, pushes,
 // files, media) at L2CAP speed. PSM read from characteristic e9a6f2b1-4c7d-4a35-9b1e-6d2f0c8a5e71 in each hub service.
-// Fallback to GATT frames (+ separate file/media PSMs): host before 3.1 or link off, no L2CAP (Android < 29), opt-out.
+// Fallback to GATT frames (files and media in the frames too): host before 3.1 or link off, no L2CAP (Android < 29), opt-out.
 
 public sealed class BleHostTransport : IDynamicHubTransport;        // DisplayName "Bluetooth LE"
 public sealed class BleClientTransport : IHubClientTransport;
 public sealed record BleHubEndpoint(IPeripheral Peripheral, string? Name, int Rssi) : HubEndpoint { public string Id { get; } public override int? SignalStrength => Rssi; }
-public interface IBleFileHandler { Task Handle(BleFileRequest request, CancellationToken cancellationToken); }   // take over L2CAP files
 connection.Peripheral(); client.Peripheral();                     // Shiny.BluetoothLE.Hosting.IPeripheral
 // the acceptor's evidence (asked at each hub handshake, GATT and L2CAP link): Bonded is Android-only (null on Apple);
 // Encrypted is true only for an Android L2CAP link with SecureL2CapLink, null otherwise
@@ -672,6 +620,7 @@ public sealed class HttpClientTransportOptions
     public Func<HttpMessageHandler>? MessageHandlerFactory { get; set; }
     public int MaxMessageSize { get; set; } = 4 MB;            // largest WebSocket message taken from a host
     public bool FallbackToServerSentEvents { get; set; }        // UseHttp: also register SSE, tried after the WebSocket
+    public bool Http2 { get; set; }                             // WebSockets over HTTP/2 (RFC 8441): one TCP connection per host; HTTP/1.1 where not taken
 }
 public sealed record HttpHubSettings(string? ServiceType, bool AllowTunnel);
 public sealed record HttpSseHubSettings(string? ServiceType, bool AllowTunnel);
@@ -691,6 +640,38 @@ public static class HttpHubHost { public static HubHostInfo FromUrl(Uri serverUr
 connection.HttpContext();                                         // the WebSocket's (or event stream's) request
 acceptContext.HttpContext();                                      // the request that wants in, before its upgrade
 connection.Get<ClaimsPrincipal>();                                // its User - the default UserId
+```
+
+## ASP.NET Core (Shiny.UniversalHubs.AspNetCore)
+
+```csharp
+hub.UseAspNetCore(bool serverSentEvents = false);                    // WebSocket at {base path}/{hub} (+ SSE)
+hub.UseAspNetCoreSse();                                              // SSE + POST only
+server.AspNetCore(bool serverSentEvents = false);                    // for dynamic hubs
+server.AspNetCore(Action<AspNetCoreHubOptions> configure);           // both transports share it
+endpoints.MapUniversalHubs(string basePath = "/hubs");               // IEndpointConventionBuilder (the route group); throws with no hub on ASP.NET Core
+
+public sealed class AspNetCoreHubOptions
+{
+    public bool StartWithApp { get; set; } = true;              // start with the app, stop as it begins stopping
+    public TimeSpan KeepAliveInterval { get; set; } = 15s;      // WebSocket pings, SSE comments
+    public AspNetCoreHubOptions AllowedOrigins(params IEnumerable<string> origins);
+    public AspNetCoreHubOptions AllowAnyOrigin();
+}
+public sealed class AspNetCoreHostTransport : IDynamicHubTransport      // DisplayName "HTTP" (the wire's)
+{
+    // 403 origin, 404 unknown hub, the acceptor (403/401), 400 not an upgrade; properties over the acceptor's HostProperties
+    public Task AcceptAsync(HttpContext context, string hubName, IReadOnlyDictionary<string, string>? properties = null, CancellationToken cancellationToken = default);
+}
+public sealed class AspNetCoreSseHostTransport : IDynamicHubTransport   // DisplayName "HTTP (SSE)"
+{
+    public Task OpenAsync(HttpContext context, string hubName, IReadOnlyDictionary<string, string>? properties = null, CancellationToken cancellationToken = default);
+    public Task PostAsync(HttpContext context, string hubName, string line);     // 204 / 404 / 403 another user / 413 / 400
+    public Task HangUpAsync(HttpContext context, string hubName, string line);
+}
+connection.AspNetCoreContext();                                   // Microsoft.AspNetCore.Http.HttpContext
+acceptContext.AspNetCoreContext();                                // the request that wants in, before its upgrade
+// clients: options.UseHttp() / UseHttpSse() + HttpHubHost.FromUrl(...) - no client package
 ```
 
 ## Multipeer and Nearby
@@ -942,9 +923,14 @@ public class HubRemoteException : HubException
     public const string RenameRefused, CallFailed, TooManyCalls; // "HubRenameRefused", "HubCallFailed", "HubTooManyCalls"
 }
 public static class HubDiagnostics { public const string Name = "Shiny.UniversalHubs"; }   // the Meter and ActivitySource
-// shiny.hubs.connections, .call.duration, .call.refused, .push.sent, .message.replaced, .io, .queued, .client.round_trip, .game.tick.duration
+// the Meter comes from the app's IMeterFactory when it has one; calls are a client span and a host span under it, one trace
+// host: shiny.hubs.connections, .call.duration, .call.slow, .call.refused, .handshake.duration, .accept.duration,
+//       .connection.duration (reason), .connection.resume (outcome), .client_call.duration, .push.sent, .message.replaced,
+//       .io, .queued, .lanes, .game.tick.duration
+// client: shiny.hubs.client.call.duration, .client.connect.duration (outcome), .client.disconnect (reason),
+//         .client.reconnect (outcome), .client.push.received, .client.round_trip
+// UniversalServerOptions.SlowCallThreshold (TimeSpan?, null = off); UniversalHubBuilder.SlowCalls(TimeSpan) (Zero = off)
 public class HubDisconnectedException : HubException { public HubDisconnect? Disconnect { get; } }
-public class HubFileTransferNotSupportedException : HubException;
 public class HubProtocolOptions { int MaxPayloadSize = 256 KB; TimeSpan ReassemblyTimeout = 30s; TimeSpan RequestTimeout = 30s; int MaxPartialMessages = 16; }
 
 FrameCodec.ProtocolVersion = 2;        // BLE frames
