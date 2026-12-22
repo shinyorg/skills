@@ -108,9 +108,9 @@ Invoke this skill when the user wants to:
 ## Library Overview
 
 - **Repository**: https://github.com/shinyorg/aspire
-- **Target**: `net10.0`
-- **Aspire**: 13.1+
-- **Orleans**: 10.0+ (Orleans packages only)
+- **Target**: `net11.0`
+- **Aspire**: 17.0+
+- **Orleans**: 10.4+ (Orleans packages only)
 
 ### Packages
 
@@ -164,11 +164,11 @@ var orleans = builder.AddOrleans("cluster")
     .WithReminders(db)
     .WithDatabaseSetup(db); // creates all Orleans tables automatically
 
-builder.AddProject<Projects.MySilo>("silo")
+builder.AddDotnetProject("silo", "../MySilo/MySilo.csproj")
     .WithReference(orleans)
     .WaitFor(db);
 
-builder.AddProject<Projects.MyApi>("api")
+builder.AddDotnetProject("api", "../MyApi/MyApi.csproj")
     .WithReference(orleans.AsClient())
     .WaitFor(db);
 
@@ -737,7 +737,7 @@ var db = builder
         $"Host={f.Host};Port={f.Port};Database=app;Username=app;Password={password}"
     ));
 
-builder.AddProject<Projects.Api>("api").WithReference(db);
+builder.AddDotnetProject("api", "../Api/Api.csproj").WithReference(db);
 ```
 
 Without `WithConnectionString` the value is `host:port`. `f.Host` resolves per caller — `localhost`
