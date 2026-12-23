@@ -176,7 +176,7 @@ triggers:
   - HubConnectRequest
   - HubInvokeRequest
   - join a hub from the web app
-  - Universal Hubs 3
+  - Universal Hubs 4
   - HubTransports.Nearby
   - DynamicServiceTypes
   - DynamicServiceUuid
@@ -791,7 +791,7 @@ sealed class TripGpsDelegate(TripStore trips) : IGpsDelegate
 | `.Printing` | `AddPrintingBridge(o => o.MaxFileBytes = …)` — `PrintingBridgeOptions`: `MaxJsonBytes` (16 MB), `MaxFileBytes` (512 MB) | `IPrintingBridge` (`PrintingJsonContext`) — the OS print dialog / spooler for PDF, image, HTML; see Printing below |
 | `.Wifi` | `AddWifiBridge(hotspot)` | `IWifiBridge` |
 | `.Discovery` | `AddDiscoveryBridge(protocols)` | `IDiscoveryBridge` |
-| `.Hubs` | `AddHubsBridge(server => server.Http(o => o.DynamicServiceTypes.Add("_myapp._tcp")))` — Universal Hubs 3's own `AddUniversalServer` builder (call it nowhere else) | `IHubsBridge` + the page-side `WebAppHub` base class (`AddWebAppHub<THub>(new(name) { ServiceType, CharacteristicUuid })`) — Universal Hubs (Wi-Fi, BLE, Multipeer, Nearby) whose logic is the web app's; see Hubs below |
+| `.Hubs` | `AddHubsBridge(server => server.Http(o => o.DynamicServiceTypes.Add("_myapp._tcp")))` — Universal Hubs 4's own `AddUniversalServer` builder (call it nowhere else) | `IHubsBridge` + the page-side `WebAppHub` base class (`AddWebAppHub<THub>(new(name) { ServiceType, CharacteristicUuid })`) — Universal Hubs (Wi-Fi, BLE, Multipeer, Nearby) whose logic is the web app's; see Hubs below |
 | `.Push` | `AddPushBridge()` | `IPushBridge` |
 | `.Wearables` | `AddWearablesBridge(o => o.Folder = "watch")` — `WearablesBridgeOptions`: `Root` (`data`), `Folder` (`wearables`), `RegisterWearableService` (on) | `IWearablesBridge` — the companion Apple Watch / Wear OS app via Shiny.Wearables 5.9; iOS and Android only, `501` elsewhere |
 | `.LiveActivities` | `AddLiveActivitiesBridge(o => o.ChannelName = "Deliveries")` — Shiny's `LiveActivityOptions`; iOS also needs `<ShinyLiveActivityWidget>true</ShinyLiveActivityWidget>` | `ILiveActivitiesBridge` — iOS Live Activities and Android Live Updates |
@@ -1129,7 +1129,7 @@ Shiny.Net.Vpn. iOS, Mac Catalyst, macOS, Android 11+ and Linux (NetworkManager +
 
 ## Hubs
 
-`AddHubsBridge(...)` serves Universal Hubs (3.x) whose logic lives in the web app page. The app hosts them over Wi-Fi
+`AddHubsBridge(...)` serves Universal Hubs (4.x) whose logic lives in the web app page. The app hosts them over Wi-Fi
 (mDNS, a WebSocket per hub at `/hubs/{name}` on the bridge's own server), Bluetooth LE, and Multipeer or Nearby when it
 sets them up; every client call reaches the web app as the native call `hub:{name}`, answered by the page while it's
 open, carrying a `HubCall`, and the `HubCallReply` goes back to the client. Clients are ordinary Universal Hubs clients
@@ -1207,7 +1207,7 @@ public sealed class GameHub(GameEngine engine) : WebAppHub
 - Wi-Fi on every head; BLE on Android, iOS and Mac Catalyst, and on Windows and macOS once the app calls
   `services.AddBluetoothLeHosting()` — without it the hubs run over the other transports, never fail; Multipeer on Apple
   with `Shiny.UniversalHubs.Multipeer`; Nearby on Android, iOS and macOS with `Shiny.UniversalHubs.Nearby`. Universal
-  Hubs 3 can't talk to 2.x. A host without `AddHubsBridge` answers `501`.
+  Hubs 4 can't talk to 3.x. A host without `AddHubsBridge` answers `501`.
 
 ## Printing
 
