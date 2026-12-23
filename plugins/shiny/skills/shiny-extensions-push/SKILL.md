@@ -1,6 +1,6 @@
 ---
 name: shiny-extensions-push
-description: Generate code using Shiny.Extensions.Push, a server-side push notification dispatch library for .NET with a provider-agnostic core and transports for APNs (.p8/ES256), FCM (HTTP v1), Web Push (VAPID + RFC 8291) and WNS (Windows App SDK / Entra auth), plus Shiny.DocumentDb persistence, structured targeting, topics, interceptors, dead-token pruning, multi-app keyed registration, runtime static/dynamic (multi-tenant) configuration via IPushConfigurationProvider, and System.Diagnostics.Metrics + tracing — fully AOT/trim-safe.
+description: Generate code using Shiny.Extensions.Push, a server-side push notification dispatch library for .NET with a provider-agnostic core and transports for APNs (.p8/ES256), FCM (HTTP v1), Web Push (VAPID + RFC 8291) and WNS (Windows App SDK / Entra auth), plus Shiny.DocumentDb persistence, structured targeting, topics, interceptors, dead-token pruning, multi-app keyed registration, runtime static/dynamic (multi-tenant) configuration via IPushConfigurationProvider, APNs Live Activity broadcast channels (IApnsBroadcastService), location query pushes with signed reply URLs (ILocationQueryService + MapLocationQueryReplies), and System.Diagnostics.Metrics + tracing — fully AOT/trim-safe.
 auto_invoke: true
 triggers:
   - AddPushNotifications
@@ -62,6 +62,32 @@ triggers:
   - WNS server
   - Windows push
   - send push from server
+  - IApnsBroadcastService
+  - ApnsChannelStoragePolicy
+  - ApnsChannelInfo
+  - ApnsChannelException
+  - ApnsBroadcastResult
+  - LiveActivityBroadcast
+  - LiveActivityBroadcastEvent
+  - broadcast channel
+  - channel push
+  - apns-channel-id
+  - Live Activity broadcast
+  - ILocationQueryService
+  - AddLocationQueries
+  - AddLocationReplyHandler
+  - ILocationReplyHandler
+  - LocationQueryPush
+  - LocationQuerySigner
+  - LocationReply
+  - LocationReplyOutcome
+  - LocationReplyStatus
+  - LocationQueryException
+  - MapLocationQueryReplies
+  - Shiny.Extensions.Push.AspNetCore
+  - location query push
+  - location push
+  - where is this device
 ---
 
 # Shiny.Extensions.Push Skill
@@ -327,6 +353,68 @@ await pushManager.SubscribeToTopic(token, DevicePlatform.iOS, "sports");
 await pushManager.SendToTopic("sports", new PushNotification { Title = "Goal!" });
 await pushManager.UnsubscribeFromTopic(token, DevicePlatform.iOS, "sports");
 ```
+
+## Live Activity broadcast channels (APNs, iOS 18+)
+
+`AddApns` (any overload) registers `IApnsBroadcastService` (namespace `Shiny.Extensions.Push.Apns`). One push to a
+channel updates every Live Activity started with that channel id (client: Shiny.Mobile.LiveActivities
+`LiveActivityRequest.ChannelId` + `RequestPushToken = false`).
+
+```csharp
+var channelId = await broadcast.CreateChannel(ApnsChannelStoragePolicy.NoMessageStored);   // store it, send it to apps
+var result = await broadcast.Broadcast(channelId, new LiveActivityBroadcast
+{
+    Event = LiveActivityBroadcastEvent.Update,                     // or End (+ DismissalDate)
+    ContentState = LiveActivityContentSchema.ToJson(content),      // raw JSON the widget's ContentState decodes
+    StaleDate = DateTimeOffset.UtcNow.AddMinutes(15),
+    AlertTitle = "Goal!"                                           // optional - makes it alerting
+});
+if (!result.IsSuccess) logger.LogWarning("Broadcast failed: {Reason} ({UniqueId})", result.Reason, result.UniqueId);
+
+await broadcast.ListChannels();  await broadcast.GetChannel(channelId);  await broadcast.DeleteChannel(channelId);
+```
+
+- Every method takes optional `environment` (channels are per environment) and `appId` (keyed `AddApns("key")` app
+  or an `IPushConfigurationProvider` app). Management errors throw `ApnsChannelException` (`GetChannel` → null and
+  `DeleteChannel` → false on 404); `Broadcast` returns `ApnsBroadcastResult` (Success / RateLimited / Error).
+- `Expiration` null → `apns-expiration: 0` (required for `NoMessageStored`; a nonzero value is rejected there).
+- Channels can't *start* activities (that's push-to-start) - only `Update` / `End`.
+- `LiveActivityContentSchema` lives in the client package; on the server write the same camelCase JSON
+  (`title`, `body`, `shortStatus`, `progress`, `data`, dates as seconds since 2001-01-01).
+
+## Location queries (`ILocationQueryService`)
+
+Server half of Shiny.Locations.Push: "where is this device right now?" with no UI. Namespace
+`Shiny.Extensions.Push.Location`; the endpoint is in the `Shiny.Extensions.Push.AspNetCore` package.
+
+```csharp
+push.AddLocationQueries(o =>
+{
+    o.ReplyBaseUri = new Uri("https://api.example.com/location-replies");   // public, absolute
+    o.SigningKey = Convert.FromBase64String(config["LocationQueries:Key"]!); // >= 32 bytes, shared by instances
+});
+push.AddLocationReplyHandler<SaveLocation>();   // optional, scoped, gets every accepted reply (even late ones)
+
+app.MapLocationQueryReplies("/location-replies");   // anonymous on purpose - the signed URL is the auth
+
+var reply = await locationQueries.Ask(new DeviceRegistration
+{
+    DeviceToken = locationPushToken,   // iOS: startMonitoringLocationPushes token, NOT the push token; Android: FCM token
+    Platform = DevicePlatform.iOS
+}, TimeSpan.FromSeconds(30));          // null on timeout; throws LocationQueryException if the push is rejected
+```
+
+- Wire: iOS `apns-push-type: location`, topic `{bundleId}.location-query` (automatic for push type `location`),
+  priority 10, body `{"aps":{}, "shinyLocationQueryId", "shinyLocationQueryReplyUri", ...extra}`; Android data-only
+  HIGH priority FCM with the same keys. Build it yourself with `LocationQueryPush.CreateNotification`.
+- Reply body (camelCase): `queryId`, `outcome` (`ok`/`denied`/`timeout`/`unavailable`), `latitude`, `longitude`,
+  `horizontalAccuracy`, `altitude`, `verticalAccuracy`, `speed`, `course`, `timestamp`, `platform`.
+- Reply URL `?q=&exp=&sig=` with `sig = base64url(HMACSHA256(key, queryId + "." + exp))` (`LocationQuerySigner`).
+  Endpoint: 204 accepted/duplicate, 403 bad signature, 410 expired, 400 malformed / query id mismatch, 415 not JSON.
+- `Ask` correlates **in memory** - use sticky routing, or `SendLocationQuery` + an `ILocationReplyHandler` over shared
+  storage on a multi-instance server. Only iOS and Android registrations are accepted. Bypasses the repository,
+  interceptors and metrics; dead tokens are reported in the result, not pruned.
+- iOS needs Apple's `com.apple.developer.location.push` entitlement (approval required) and Always authorization.
 
 ## Platform routing (FCM / Web Push / WNS)
 
