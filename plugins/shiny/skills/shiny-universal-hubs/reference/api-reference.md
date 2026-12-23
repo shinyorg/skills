@@ -409,6 +409,7 @@ public static IServiceCollection AddUniversalHubClient<TContract>(this IServiceC
 public class UniversalHubClientOptions
 {
     public bool AutomaticReconnect { get; set; } = true;
+    public bool KeepConnected { get; set; }          // lost for good (resume refused / ran out, host stopped): connect to the same host again, 1s doubling to 30s, until Disconnect/Connect
     public TimeSpan? LatencyInterval { get; set; }   // null (default) = measure only on MeasureLatency(); e.g. 2s for a live readout
     public UniversalHubClientOptions UseTransport<TTransport>(Func<IServiceProvider, TTransport> create, Action<IServiceCollection>? services = null) where TTransport : class, IHubClientTransport;
     public UniversalHubClientOptions Priority(params Type[] transports);
@@ -621,6 +622,8 @@ public sealed class HttpClientTransportOptions
     public int MaxMessageSize { get; set; } = 4 MB;            // largest WebSocket message taken from a host
     public bool FallbackToServerSentEvents { get; set; }        // UseHttp: also register SSE, tried after the WebSocket
     public bool Http2 { get; set; }                             // WebSockets over HTTP/2 (RFC 8441): one TCP connection per host; HTTP/1.1 where not taken
+    public TimeSpan KeepAliveInterval { get; set; } = 15s;      // quiet this long: ask the host to answer (and WebSocket pings)
+    public TimeSpan KeepAliveTimeout { get; set; } = 20s;       // nothing back in this long: dead link, resume / Disconnected. Any data counts; InfiniteTimeSpan = off; max 24 days
 }
 public sealed record HttpHubSettings(string? ServiceType, bool AllowTunnel);
 public sealed record HttpSseHubSettings(string? ServiceType, bool AllowTunnel);
