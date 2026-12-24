@@ -96,6 +96,22 @@ triggers:
   - NorthAmericaData
   - GeoRegion
   - GeoCity
+  - batched location
+  - batched GPS
+  - max update delay
+  - MaxBatchDelay
+  - setMaxUpdateDelayMillis
+  - visits
+  - visit monitoring
+  - significant places
+  - CLVisit
+  - startMonitoringVisits
+  - IVisitManager
+  - IVisitDelegate
+  - LocationVisit
+  - VisitOptions
+  - AddVisits
+  - arrival departure
 ---
 
 # Shiny Locations
@@ -117,6 +133,8 @@ Use this skill when the user needs to:
 - Detect stationary vs. in-motion state
 - Recognize motion activity (walking, running, cycling, automotive, stationary)
 - Implement motion activity delegates for background activity processing
+- Batch background GPS readings to save battery (`GpsRequest.MaxBatchDelay`, Android)
+- Detect visits / significant places - arrival at and departure from places the user stays (`IVisitManager`)
 
 ## Library Overview
 
@@ -269,6 +287,47 @@ services.AddMotionActivity<MyMotionActivityDelegate>();
 
 > **Platform support:** Motion activity is supported on iOS (CMMotionActivityManager) and Android (Google Play Services Activity Recognition). On Android, Google Play Services must be available — the registration silently no-ops if unavailable. Other platforms (macOS, Windows, Linux, Blazor) are no-ops.
 
+### Visits Registration (significant places)
+
+Visits report **arrival at** and **departure from** places the user stays at (home, work, a café) - no regions to
+define. They live in `Shiny.Gps`:
+
+```csharp
+services.AddVisits<MyVisitDelegate>();
+// Android only - tune Shiny's own detector (ignored on Apple, which uses the OS visit service)
+services.AddVisits<MyVisitDelegate>(new VisitOptions
+{
+    DwellRadiusMeters = 100,                  // default 100
+    DwellTime = TimeSpan.FromMinutes(5),      // default 5 minutes
+    SampleInterval = TimeSpan.FromMinutes(1), // default 1 minute
+    MaxBatchDelay = TimeSpan.FromMinutes(5)   // default 5 minutes, TimeSpan.Zero = no batching
+});
+
+public class MyVisitDelegate : IVisitDelegate
+{
+    public Task OnVisit(LocationVisit visit)
+    {
+        // visit.IsDeparture == false -> arrival (Departure is null)
+        // visit.IsDeparture == true  -> departure (Arrival may be null on iOS when it never saw the arrival)
+        return Task.CompletedTask;
+    }
+}
+
+// starting it (IsStarted is persisted - check it, Start() is a no-op when already started)
+var access = await visitManager.RequestAccess();   // iOS: always; Android: fine + background
+if (access == AccessState.Available && !visitManager.IsStarted)
+    await visitManager.Start();
+```
+
+> **Platforms:** iOS / Mac Catalyst / macOS use CoreLocation `startMonitoringVisits` (needs *always* access -
+> `Start()` throws `InvalidOperationException` otherwise; iOS relaunches the app in the background to deliver a visit
+> and may report it minutes late). Android has no visit API: Shiny runs a balanced-power, batched location request
+> delivered through a PendingIntent (survives process death, re-registered after reboot / app update) and detects
+> visits itself - arrival once readings stay within `DwellRadiusMeters` for `DwellTime` (reported with the time of the
+> first reading there), departure once a reading is outside the radius by more than its own accuracy (reported with the
+> time of the last reading inside). Windows, Linux, Blazor and plain .NET: `RequestAccess()` returns
+> `AccessState.NotSupported` and `Start()` throws `PlatformNotSupportedException`.
+
 ## Code Generation Instructions
 
 When generating code for Shiny.Locations:
@@ -278,6 +337,10 @@ When generating code for Shiny.Locations:
    - `GpsRequest.Foreground` for foreground-only use (equivalent to `new GpsRequest(GpsBackgroundMode.None)`)
    - `new GpsRequest(GpsBackgroundMode.Standard)` for standard background (iOS: significant location changes; Android: 3-4 updates/hour)
    - `GpsRequest.Realtime(true)` for background realtime with precise accuracy (iOS/Android: updates every 1 second)
+   - Add `with { MaxBatchDelay = TimeSpan.FromMinutes(10) }` (an init property, not a constructor parameter) to let **Android** batch readings for low-power trip logging. Every reading still reaches `IGpsDelegate.OnReading`, one at a time, oldest first - just later. It is ignored on iOS / Mac Catalyst / macOS (no batching API), Windows, Linux and Blazor; never claim it batches there. Batching only happens when the delay is at least twice the interval (`AndroidGpsRequest.IntervalMillis`).
+   - **Android delegate backlog:** readings are queued for `IGpsDelegate.OnReading` one at a time. A delegate slower than the reading rate builds a backlog, which is capped at 1000 waiting readings - past that the oldest waiting reading is dropped (and a warning logged). Keep `OnReading` quick (store and return) rather than doing network round-trips per reading.
+   - **Android background permission:** `RequestAccess` with a `Standard`/`Realtime` request asks for foreground location first and only then, separately, for background location (Android 11+ requires that order and shows the "Allow all the time" settings flow for it).
+   - **Android Realtime restore:** a persisted `Realtime` listener restored while the app is in the background (boot, a push, the OS re-creating the service) needs background location on Android 10+ - without it Shiny skips the restore (logs a warning, clears `CurrentListener`) instead of starting a location foreground service that would get no locations (or crash on 14+). If the app must keep tracking after a reboot, ask for background location too. The foreground service stops itself whenever there is no Realtime listener to keep alive.
 3. **Inject `IGpsManager` or `IGeofenceManager`** via constructor injection. Never instantiate managers directly.
 4. **Implement `IGpsDelegate`** for background GPS processing, or subclass the abstract `GpsDelegate` base class for built-in filtering by distance/time and stationary detection. The `GpsDelegate` supports minimum filters (`MinimumDistance`, `MinimumTime`) that use AND logic when both are set, and maximum filters (`MaximumDistance`, `MaximumTime`) that use OR logic and always override minimums when crossed.
 5. **Implement `IGeofenceDelegate`** for geofence enter/exit events.
@@ -285,8 +348,8 @@ When generating code for Shiny.Locations:
 6. **Use `Position` record** with `(latitude, longitude)` -- latitude range is -90 to 90, longitude range is -180 to 180.
 7. **Use `Distance` factory methods** -- `Distance.FromMeters()`, `Distance.FromKilometers()`, `Distance.FromMiles()`. Never construct `Distance` directly with kilometers unless intentional.
 8. **Use extension methods** for convenience: `GetCurrentPosition()`, `GetLastReadingOrCurrentPosition()`, `IsListening()`, `IsPositionInside()`, `IsInsideRegion()`.
-9. **Subscribe to the `GpsReadingReceived` C# event on `IGpsManager` (or `MotionActivityReadingReceived` on `IMotionActivityManager`) for foreground UI updates.** Rx has been removed from Shiny.Locations — use `event EventHandler<GpsReading>` / `event EventHandler<MotionActivityReading>` and always unsubscribe on disappear/dispose to avoid leaks. Delegates remain the way to handle readings while the app is backgrounded.
-10. **For `GeofenceRegion`**, always provide a unique `Identifier` string. The `SingleUse` parameter removes the region after the first trigger. `StartMonitoring` with an identifier that is already monitored replaces that region on every platform (iOS 18+ threw before 7.0.0). To register a region idempotently, use the `TryStartMonitoring(region, replaceIfExists)` extension on `IGeofenceManager` — it only starts monitoring if a region with the same identifier isn't already being monitored, and (when `replaceIfExists` is `true`, the default) stops and restarts an existing region so changed position/notification settings take effect. It returns `true` when the region already existed, `false` when it was newly added.
+9. **Subscribe to the `GpsReadingReceived` C# event on `IGpsManager` (or `MotionActivityReadingReceived` on `IMotionActivityManager`) for foreground UI updates.** Rx has been removed from Shiny.Locations — use `event EventHandler<GpsReading>` / `event EventHandler<MotionActivityReading>` and always unsubscribe on disappear/dispose to avoid leaks. Delegates remain the way to handle readings while the app is backgrounded. On Android the event is raised on the main (UI) thread, before the delegates run; on iOS it may arrive on a background queue, so marshal UI work to the main thread there.
+10. **For `GeofenceRegion`**, always provide a unique `Identifier` string. The `SingleUse` parameter removes the region after the first trigger. `StartMonitoring` with an identifier that is already monitored replaces that region on every platform (iOS 18+ threw before 7.0.0). To register a region idempotently, use the `TryStartMonitoring(region, replaceIfExists)` extension on `IGeofenceManager` — it only starts monitoring if a region with the same identifier isn't already being monitored, and (when `replaceIfExists` is `true`, the default) stops and restarts an existing region so changed position/notification settings take effect. It returns `true` when the region already existed, `false` when it was newly added. Identifiers are **case-sensitive** everywhere (`"Home"` and `"home"` are two regions).
 11. **Inject `IMotionActivityManager`** via constructor injection for motion activity features. Call `RequestAccess()` before `StartListener()`, then subscribe to `MotionActivityReadingReceived` for foreground updates or register `IMotionActivityDelegate` for background processing. `IsListening` is persisted and the listener is re-registered at startup after the process is killed, so generate `if (!manager.IsListening) await manager.StartListener();` - never call `StartListener()` unconditionally on app start, it throws when already listening. The same holds for `IGpsManager`: a `Standard`/`Realtime` listener with `AutoRestart` (default `true`) is persisted on every platform and restarted at startup (a plain `GpsRequest` with `AutoRestart: false` was saved as `true` on iOS and Android before 7.0.0), so check `CurrentListener == null` (or the `IsListening()` extension) before starting.
 12. **For geofence dwell, set `DwellTime` with an object initializer** - `new GeofenceRegion("id", center, radius) { DwellTime = TimeSpan.FromMinutes(5) }` - and handle `GeofenceState.Dwelling` in `IGeofenceDelegate.OnStatusChanged`. `DwellTime` is not a constructor parameter. Entry and exit are always tracked internally; `NotifyOnEntry`/`NotifyOnExit` only filter what reaches the delegate (set both false for dwell-only). A `SingleUse` region with a `DwellTime` is removed after the dwell, not the entry. No GPS, background mode or extra permission is needed. **Timing differs on iOS:** Android (native loitering delay) and Windows (timer) report `Dwelling` while the user is still inside, but iOS usually reports it at exit, just before `Exited`, because iOS suspends the app between region events. When generating dwell code, don't assume the user is still inside on iOS, and say so if the user's scenario needs an in-place action.
 13. **For reverse geocoding, inject `IGeocoder`** (registered by `AddGeocoding()`), check `IsSupported`, then `await geocoder.ReverseGeocode(position, ct)` - it returns `IReadOnlyList<Placemark>` (empty when nothing matched) with `FormattedAddress`, `Thoroughfare`, `Locality`, `AdministrativeArea`, `PostalCode`, `CountryCode`, etc. It needs network access. On Windows, Linux, Blazor and Android without Play Services the registered `IGeocoder` uses OpenStreetMap Nominatim (macOS uses the native Apple geocoder from 7.1.0) - display `NominatimOptions.Attribution` with its results, and expect calls to queue at one per second against the public server.
@@ -362,6 +425,9 @@ public class MyRegionDelegate : IRegionGeofenceDelegate
   (set "cities", ids `US-CO-denver`). Types `GeoRegion`/`GeoCity`/`NorthAmericaData` live in `Shiny.Locations.NorthAmerica`.
   `MapNorthAmericaData()` also adds source-generated JSON metadata for those types and the seed marker (trim/NativeAOT
   safe) to the store's `JsonSerializerOptions` - assign custom `opts.JsonSerializerOptions` BEFORE calling it, never after.
+- Region outlines come from US Census (states) and Natural Earth (provinces) boundaries, one polygon per region: the
+  mainland (or the part holding its cities), coasts pushed a little out to sea. Islands and exclaves aren't covered
+  (Hawaii is the island of Hawaii only), so a point there finds no region - handle `null`.
 - Geocoder sets: a failed lookup keeps the current region (no false exit while offline); sets share one lookup per
   reading; exits after a restart carry only `RegionId` (`Region`/`RegionName` null). Respect geocoder rate limits -
   keep `MinimumTime` >= 1 minute.
@@ -392,7 +458,7 @@ Key types:
 - `AddLocationAITool()` — parameterless DI extension. GPS is read-only, so there is no builder or capability to opt-in to; the call registers all three location tools.
 - `LocationAITools` — resolve from DI; `.Tools` is `IReadOnlyList<AITool>`.
 
-Generated tools: `get_current_location` (last cached fix — lat/lng, accuracy, altitude, speed, heading, timestamp), `get_distance_to` (great-circle distance + compass bearing to a destination lat/lng), `estimate_travel_time` (`mode` walking/cycling/transit/driving or a `speedKmh` override → straight-line ETA).
+Generated tools: `get_current_location` (last cached fix — lat/lng, accuracy, altitude, speed, heading, timestamp), `get_distance_to` (great-circle distance + the initial great-circle bearing to a destination lat/lng), `estimate_travel_time` (`mode` walking/cycling/transit/driving or a `speedKmh` override → straight-line ETA).
 
 > The tools read the **last cached GPS reading**; start a listener or ensure a recent fix exists first. Distances and travel times are **great-circle (straight-line) estimates** — not routed ETAs with roads/traffic — and the tool results say so. Location permission should already be granted before invoking the agent.
 

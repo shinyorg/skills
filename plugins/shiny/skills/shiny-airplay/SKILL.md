@@ -210,8 +210,8 @@ catch (AirPlayPairingRequiredException)
 - `AirPlayAccessDeniedException` = the device's own AirPlay access setting refuses this sender. A Mac's AirPlay
   Receiver defaults to "Allow AirPlay for: Current User" (same Apple ID only) - the user has to change it to
   "Anyone on the same network". `AirPlayAuthenticationException` = wrong PIN/password. `RequiresPassword` devices need `AirPlayConnectOptions.Password`.
-- The default credential store is a JSON file under `IPlatform.AppData` holding this app's Ed25519 private key.
-  For keychain/keystore storage register your own `IAirPlayCredentialStore` **before** `AddAirPlaySender()`.
+- The default credential store is a JSON file under `IPlatform.AppData` holding this app's Ed25519 private key
+  (owner-only - 0600 in a 0700 folder - on Linux/macOS; not encrypted). For keychain/keystore storage register your own `IAirPlayCredentialStore` **before** `AddAirPlaySender()`.
 - `Unpair(device)` forgets the stored pairing; `IsPaired(device)` checks.
 
 ## System route picker (iOS, Mac Catalyst, macOS)
@@ -243,7 +243,7 @@ public class SpeakerHost(IAirPlayReceiver receiver)
                 ? AirPlayPlaybackMode.Automatic
                 : AirPlayPlaybackMode.Manual,
             Password = null,                                  // or require one
-            WhenBusy = AirPlaySessionPolicy.Replace           // or Reject a second sender
+            WhenBusy = AirPlaySessionPolicy.Replace           // or Reject a second sender (Replace closes the old sender's connection)
         });
 
         this.host.SessionStarted += (_, s) =>
@@ -263,6 +263,10 @@ public class SpeakerHost(IAirPlayReceiver receiver)
 - `session.SendCommand(AirPlayRemoteCommand.Next)` controls the sender when `CanSendCommands` is true (DACP).
 - One receiver per app; `Start` throws if one is running. Dispose the host to stop advertising.
 - `host.Name` may differ from the requested name if the network already had one (mDNS renaming).
+- The receiver accepts ALAC or L16, mono or stereo, 8-192 kHz (ALAC frames up to 4096); anything else is refused
+  with 415. It serves at most 16 connections at once, closes a connection with no playing session after 60 s idle,
+  and caps request bodies (artwork) at 4 MB - 64 KB until the sender authenticates when `Password` is set.
+- A second SETUP from the same sender ends its previous session first (`SessionEnded`, then `SessionStarted`).
 
 ## Common mistakes
 

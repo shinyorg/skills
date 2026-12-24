@@ -31,6 +31,26 @@ triggers:
   - notification attachment
   - ImageUri
   - big picture notification
+  - communication notification
+  - messaging notification
+  - chat notification
+  - INSendMessageIntent
+  - MessagingStyle
+  - conversation
+  - conversation shortcut
+  - NotificationPerson
+  - Sender
+  - ConversationId
+  - ConversationTitle
+  - ShinyNotificationsCommunication
+  - group summary
+  - notification group
+  - AndroidConfiguration
+  - LaunchActivityFlags
+  - LaunchActivityType
+  - AutoGroupSummary
+  - GroupSummaryTextFormat
+  - inline reply
 ---
 
 # Shiny Notifications
@@ -161,7 +181,67 @@ When generating code that uses Shiny Notifications, follow these conventions:
     Windows uses it as the toast's hero image; Linux ignores it. The source file is never moved. For an image that needs
     auth, download it yourself and pass the local path. For push images see the `shiny-push` skill.
 
-11. **Use `CancelScope` wisely when cancelling:**
+11. **Chat / messaging apps: set `Sender` to make a communication notification** - never build
+    `INSendMessageIntent`, `MessagingStyle`, `Person` or conversation shortcuts by hand:
+    ```csharp
+    await notificationManager.Send(new Notification
+    {
+        Title = "Ada",                       // shown on platforms without communication notifications
+        Message = "Lunch at noon?",          // the message text
+        Thread = "team-chat",                // iOS thread / Android group (summary posted automatically)
+        Sender = new NotificationPerson(
+            Id: "user-42",                   // your stable user id
+            DisplayName: "Ada Lovelace",
+            AvatarUri: "https://cdn.example.com/u/42.png",   // https, file:// or local path - optional
+            Handle: "ada@example.com",                       // optional, lets the OS match contacts / Focus
+            HandleType: NotificationPersonHandleType.EmailAddress
+        ),
+        ConversationId = "team-chat",        // optional - defaults to Sender.Id (one-to-one)
+        ConversationTitle = "Team",          // optional - group conversation
+        Recipients = [new("user-7", "Bo"), new("user-9", "Cy")]   // optional - group members
+    });
+    ```
+    - iOS 15+/Mac Catalyst/macOS 12+: donates an incoming `INSendMessageIntent` and updates the content from it (sender
+      avatar, Focus allow-lists). The app **must** set `<ShinyNotificationsCommunication>true</ShinyNotificationsCommunication>`
+      in the csproj (adds the `com.apple.developer.usernotifications.communication` entitlement - the provisioning profile
+      needs the Communication Notifications capability) **and** add `NSUserActivityTypes` = [`INSendMessageIntent`] to
+      Info.plist (the build warns when it's missing). Without them the notification still goes out, as an ordinary one,
+      with a logged warning.
+    - Android: `MessagingStyle` from the sender (avatar as `IconCompat`) plus a long-lived dynamic conversation shortcut
+      (`SetShortcutId`), so it lands in the Conversations section. It takes the style over from `ImageUri`/`UseBigTextStyle`.
+      Sending again with the **same `Id`** while it is on screen continues the conversation (earlier messages stay as
+      history); a new `Id` is a separate notification (iOS always shows each message separately - group them with `Thread`).
+      A `ChannelActionType.TextReply` reply is appended to the conversation and the notification stays up
+      (`AndroidConfiguration.AppendRepliesToConversation`, default true); `MessagingUserDisplayName` (default "You")
+      names the user's replies - set it from resources to localize.
+    - `ConversationId`, `ConversationTitle` and `Recipients` without a `Sender` throw; so does a person without `Id` or `DisplayName`.
+    - Windows/Linux ignore the conversation fields and show `Title`/`Message`.
+
+12. **Android group summaries are automatic** - when two or more notifications on screen share a `Thread`, Shiny posts
+    a summary (`SetGroupSummary(true)`, InboxStyle of the newest lines), updates it as they come and go, and removes it with
+    the last one. Don't post your own summary. Configure or localize it with `AndroidConfiguration`:
+    ```csharp
+    #if ANDROID
+    services.AddNotifications<MyNotificationDelegate>(new AndroidConfiguration
+    {
+        AutoGroupSummary = true,                          // false = opt out
+        GroupSummaryTextFormat = "{0} new messages",      // {0} = count; localize from resources
+        GroupSummaryMaxLines = 5,
+        MessagingUserDisplayName = "You"
+    });
+    #endif
+    ```
+    A summary left behind after the user swipes every child away is removed on the next send/cancel in that thread.
+
+13. **Android tap launch behaviour is app-wide** - `AndroidConfiguration.LaunchActivityFlags` (default
+    `NewTask | ClearTask`, which cold-starts the app) and `LaunchActivityType` (default: the launcher activity) apply to
+    every notification; an `AndroidNotification` overrides them only when it sets its own (both are null by default).
+    A scheduled, repeating or geofence `AndroidNotification` persists its `LaunchActivityType` as the activity's Java
+    class name (a `Type` can't be stored) and opens that activity when it fires.
+    To resume the running app instead, make the activity `LaunchMode.SingleTop` and register
+    `new AndroidConfiguration { LaunchActivityFlags = ActivityFlags.NewTask | ActivityFlags.ClearTop | ActivityFlags.SingleTop }`.
+
+13. **Use `CancelScope` wisely when cancelling:**
     - `CancelScope.DisplayedOnly` -- clears only shown notifications.
     - `CancelScope.Pending` -- clears only scheduled/triggered notifications.
     - `CancelScope.All` -- clears everything (default).
@@ -180,7 +260,9 @@ When generating code that uses Shiny Notifications, follow these conventions:
 - Set `BadgeCount` only on immediate notifications (not triggered ones) -- validation will fail otherwise.
 - Use `IntervalTrigger` with either `Interval` (raw TimeSpan) or `TimeOfDay` (daily/weekly recurring), never both. `TimeOfDay` is **local** time (the device time zone, DST-aware) and fires today if that time is still ahead, otherwise the next day or next matching `DayOfWeek` - on every platform. A repeating `Interval` must be at least 1 minute on iOS/Mac Catalyst/macOS (`Send` throws otherwise); Windows rounds it up to 1 minute.
 - Windows has no repeating toast: Shiny schedules the next 30 occurrences of a repeating notification and tops them up each time the app starts, so a short `Interval` runs out if the app is not opened.
-- Android sets scheduled/repeating notification alarms again after a reboot (Shiny declares `RECEIVE_BOOT_COMPLETED` and listens for `BOOT_COMPLETED`); ones that came due while the device was off are shown at boot.
+- Android sets scheduled/repeating notification alarms again after a reboot (Shiny declares `RECEIVE_BOOT_COMPLETED` and listens for `BOOT_COMPLETED`), every time the app starts (a force-stop or revoking "Alarms & reminders" drops them too) and when exact alarm access is granted; ones that came due meanwhile are shown then.
+- Sending a notification with an `Id` that is already scheduled replaces it on every platform - the earlier schedule, alarm or geofence no longer fires.
+- Geofence notifications are iOS and Android only - `Send` throws `NotSupportedException` on Mac Catalyst, macOS and Windows.
 - Windows does not deliver toast taps or actions to `INotificationDelegate.OnEntry`. Linux does, through the daemon's `ActionInvoked` signal: a body click arrives with `ActionIdentifier == null`, a button with its action identifier (text replies are not supported there).
 - For geofence notifications, ensure `Center` and `Radius` are both set on `GeofenceTrigger`.
 - On Android, create a drawable resource named `notification` for the default small icon, or set `SmallIconResourceName` on `AndroidNotification`.

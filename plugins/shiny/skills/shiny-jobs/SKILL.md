@@ -16,6 +16,25 @@ triggers:
   - foreground job
   - job constraints
   - job scheduling
+  - user-initiated job
+  - user initiated job
+  - RunUserInitiated
+  - IUserInitiatedJob
+  - IUserInitiatedJobContext
+  - UserInitiatedJobRequest
+  - UserInitiatedSubmitStrategy
+  - AddUserInitiatedJobs
+  - IsUserInitiatedSupported
+  - IsStoppedByUser
+  - BGContinuedProcessingTask
+  - BGContinuedProcessingTaskRequest
+  - continued processing task
+  - user-initiated data transfer
+  - UIDT
+  - setUserInitiated
+  - RUN_USER_INITIATED_JOBS
+  - long running export
+  - keep running in background with progress
 ---
 
 # Shiny Jobs
@@ -32,6 +51,7 @@ Shiny.Jobs provides cross-platform background job scheduling and execution. On i
 - The user wants to register or manage background jobs
 - The user needs foreground job execution on a timer
 - The user asks about `IJobManager`, `IJob`, `JobRegistration`, or related types
+- The user starts long work from a button (export, render, upload, big sync) that must keep running when the app is backgrounded, with system progress UI - **user-initiated jobs** (iOS 26 `BGContinuedProcessingTask`, Android 14 user-initiated jobs / UIDT)
 
 ## Library Overview
 
@@ -113,6 +133,64 @@ The in-process `JobManager` is an `IShinyStartupTask`, so the Shiny host must ru
 
 **Blazor WASM caveat**: the in-process `JobManager` only runs while the tab is open. Background tabs are throttled (~1 min timer floor on Chromium), may be frozen after ~5 minutes, and iOS Safari kills background WASM aggressively. There is no way to run C# jobs via Service Worker Background Sync because the SW has no access to the WASM runtime. For background HTTP work specifically, use `Shiny.Net.Http` (`AddBlazorHttpTransfers`).
 
+## User-Initiated Jobs
+
+Work the **user explicitly started** and is waiting on - an export, a render, a large sync - that keeps running after the app is backgrounded, with progress UI owned by the OS. It is not scheduled: you start it, from the foreground, and await it.
+
+```csharp
+using Shiny.Jobs;
+
+public class ExportVideoJob(IVideoExporter exporter) : IUserInitiatedJob
+{
+    public async Task Run(IUserInitiatedJobContext context, CancellationToken cancelToken)
+    {
+        var frames = exporter.FrameCount;
+        for (var i = 0; i < frames; i++)
+        {
+            cancelToken.ThrowIfCancellationRequested();     // user stopped it from the system UI, or the OS expired it
+            await exporter.RenderFrame(i, cancelToken);
+            context.ReportProgress(i + 1, frames);          // iOS NSProgress / Android notification - rate limited for you
+        }
+        context.UpdateText("Export complete", exporter.OutputName);
+    }
+}
+
+// from a button handler - the app MUST be in the foreground
+var result = await jobManager.RunUserInitiated<ExportVideoJob>(
+    new UserInitiatedJobRequest("export-video", "Exporting video", "Preparing…")
+);
+if (!result.Success)
+    logger.LogWarning(result.Exception, "Export failed or was stopped");
+```
+
+| Platform | What runs it | `IsUserInitiatedSupported` |
+|---|---|---|
+| iOS 26+ | `BGContinuedProcessingTaskRequest` submitted as `com.shiny.userjob.<Identifier>`; system progress UI; expiration (user stop / resource pressure) cancels the token; `SetTaskCompleted` from the outcome | `true` once `com.shiny.userjob.*` is in Info.plist |
+| iOS < 26, Mac Catalyst, tvOS | In process inside `UIApplication.BeginBackgroundTask` (about 30 s after backgrounding) | `false` |
+| Android 14+ (API 34) | `JobInfo.Builder.SetUserInitiated(true)` in JobScheduler namespace `shiny.userjobs`, run by `ShinyUserInitiatedJobService`, which posts a progress notification at once (`JobService.SetNotification`) | `true` |
+| Android 8-13 | In process while `ShinyUserInitiatedJobForegroundService` (no foreground-service type) keeps the app foreground | `false` |
+| net11.0 / Linux / macOS / Windows / Blazor | In process, no system UI | `false` |
+
+Rules when generating code:
+
+1. **Implement `IUserInitiatedJob`**, not `IJob`. It is **created per run** with constructor injection (`ActivatorUtilities`) - **no registration needed**, and it may keep per-run state. It is disposed afterwards if it implements `IDisposable`/`IAsyncDisposable`.
+2. **Register the manager**: `services.AddUserInitiatedJobs()` (or any `AddJob<T>()`, which does the same). `AddHttpTransfers` also registers it on iOS/Android.
+3. **Start from the foreground only.** iOS and Android refuse the request otherwise and `RunUserInitiated` **throws `InvalidOperationException`** (also for an identifier already running, or `UserInitiatedSubmitStrategy.Fail` when iOS has no room). Failures *inside* the job - including cancellation - come back as `JobRunResult` (`Success`, `Exception`), they are not thrown.
+4. **`Identifier`**: letters, digits, `.`, `-`, `_` only (max 200) - validated, `ArgumentException` otherwise. One active run per identifier. `Title` must be non-empty.
+5. **Report progress regularly** - iOS expires a continued processing task that stops reporting. `ReportProgress(completed, total)` clamps `completed` to `0..total`; `total == 0` is indeterminate. `UpdateText(title, subtitle)` changes the system UI text.
+6. **Honor the token** - it fires when the caller cancels, when the user stops the job (iOS system UI, Android Task Manager) or when the OS takes its time back. On Android a job with `RequiresNetwork: true` that loses its network is **not** cancelled: Shiny returns `true` from `onStopJob`, the run keeps going in process (wait out the outage yourself), and JobScheduler restarts the job - and its notification - once the network is back; every other Android stop cancels and is never rescheduled. When the token fires, `context.IsStoppedByUser` says whether the user stopped it (abandon the work) or the OS did (keep it for later): Android 14+ stop reason `USER`; on iOS 26+ an expiry isn't attributed and iOS also expires a task whose progress stops moving, so it counts as the user's only when `ReportProgress` moved `completed` forward within the last 10 seconds - report real, advancing progress; a job reporting nothing, indeterminate progress or a stall (paused, waiting for a network) is treated as the system stopping it. Always `false` in process and for a caller cancel.
+7. **`RequiresNetwork: true`** for network work - Android sets a network constraint (Android 14 requires one on every user-initiated job, so Shiny adds it anyway if the OS rejects the job without it). iOS ignores it.
+8. **`Strategy: UserInitiatedSubmitStrategy.Queue`** lets iOS queue the request (the system UI shows it as queued) instead of failing; Android ignores it.
+9. Check `jobManager.IsUserInitiatedSupported` when the UX differs (e.g. warn that the export stops shortly after backgrounding when it is `false`).
+
+### iOS setup (user-initiated)
+
+Add **`com.shiny.userjob.*`** to `BGTaskSchedulerPermittedIdentifiers` (alongside the four `com.shiny.job*` entries if you also schedule jobs). Without it, iOS 26 runs user-initiated jobs in process inside `BeginBackgroundTask` (logged at debug) and `IsUserInitiatedSupported` is `false`. No background mode is needed for continued processing. One launch handler serves every user-initiated job, Shiny.Net.Http's user-initiated transfers included.
+
+### Android setup (user-initiated)
+
+Nothing - the package adds `RUN_USER_INITIATED_JOBS` and `FOREGROUND_SERVICE` to the merged manifest and declares `ShinyUserInitiatedJobService` (`BIND_JOB_SERVICE`) and `ShinyUserInitiatedJobForegroundService` (no `foregroundServiceType`, so no Play Console foreground-service declaration). On Android 13+ request `POST_NOTIFICATIONS` if you want the progress notification visible. The notification uses `ShinyAndroidForegroundService.NotificationChannelId` and the app's notification icon.
+
 ## Code Generation Instructions
 
 When generating job-related code, follow these conventions:
@@ -142,7 +220,7 @@ When generating job-related code, follow these conventions:
 - **Use constraints wisely** — `DeviceCharging = true` or `BatteryNotLow = true` means the job may not run for extended periods under hostile conditions.
 - **Prefer `InternetAccess.Any` over `Unmetered`** unless the job transfers large amounts of data.
 - **Use the `Job` base class with `MinimumTime`** when the OS may invoke your job more often than necessary and you want a simple in-memory throttle.
-- **Use `RunJob(typeof(TJob))`** for event-driven on-demand runs of a registered job. The job runs normally (inline); there is no extended-execution / background-task wrapping.
+- **Use `RunJob(typeof(TJob))`** for event-driven on-demand runs of a registered job. The job runs normally (inline); there is no extended-execution / background-task wrapping. A start while the same job is already running joins that run rather than running it twice. A job must not start itself from its own `Run` (`RunJob` of its own type, or `RunAll()`): that nested start returns a failed `JobRunResult` (`InvalidOperationException`) at once instead of waiting for itself.
 
 ## Reference Files
 
