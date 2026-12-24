@@ -357,6 +357,8 @@ namespace Shiny.Hosting;
 
 public interface IAndroidLifecycle
 {
+    // ProcessLifecycleOwner ON_START / ON_STOP: foreground when an activity becomes visible, background once none is
+    // visible - not while a permission dialog or split screen only covers the app
     public interface IApplicationLifecycle
     {
         void OnForeground();
@@ -704,6 +706,12 @@ public interface IConnectivity
     event EventHandler? Changed;
     ConnectionTypes ConnectionTypes { get; }
     NetworkAccess Access { get; }
+
+    // Costs money / data allowance: Android !NOT_METERED, Apple NWPath.IsExpensive, Windows ConnectionCost
+    // (fixed/variable/roaming/over limit), browser saveData or cellular, Linux a WWAN interface. False when offline.
+    // Separate from NetworkAccess.ConstrainedInternet (Low Data Mode / roaming). Default interface member:
+    // an older implementation without it treats cellular as metered.
+    bool IsMetered => this.ConnectionTypes.HasFlag(ConnectionTypes.Cellular);
 }
 ```
 
@@ -747,8 +755,8 @@ namespace Shiny.Net;
 public enum InternetAccess
 {
     None = 0,
-    Any = 1,
-    Unmetered = 2
+    Any = 1,        // any internet, constrained or metered included
+    Unmetered = 2   // not constrained and not IsMetered
 }
 ```
 
@@ -760,6 +768,8 @@ namespace Shiny;
 public static class ConnectivityExtensions
 {
     public static bool IsInternetAvailable(this IConnectivity connectivity, bool allowConstrained = true);
+    public static bool IsInternetAvailable(this IConnectivity connectivity, InternetAccess access);
+    public static bool IsUnmeteredInternetAvailable(this IConnectivity connectivity); // !constrained && !IsMetered
 }
 ```
 
@@ -811,6 +821,40 @@ public enum EnergySaverStatus
 }
 ```
 
+### IThermalMonitor
+
+```csharp
+namespace Shiny.Power;
+
+// services.AddThermalMonitor() - registered on every platform; Unknown where unsupported
+public interface IThermalMonitor
+{
+    event EventHandler? Changed;   // platform listener runs only while subscribed
+    ThermalState State { get; }
+}
+
+public enum ThermalState
+{
+    Unknown,   // Windows, Linux, browser, plain .NET, Android < 29
+    Nominal,   // Android NONE
+    Fair,      // Android LIGHT
+    Serious,   // Android MODERATE / SEVERE
+    Critical   // Android CRITICAL / EMERGENCY / SHUTDOWN
+}
+```
+
+### Thermal Extension Methods
+
+```csharp
+namespace Shiny;
+
+public static class ThermalMonitorExtensions
+{
+    public static bool IsThrottled(this IThermalMonitor monitor);  // Serious or Critical
+    public static bool IsThrottled(this ThermalState state);
+}
+```
+
 ### Battery Extension Methods
 
 ```csharp
@@ -818,6 +862,7 @@ namespace Shiny;
 
 public static class BatteryExtensions
 {
+    // Charging, Full, None (no battery) and NotCharging (on external power but holding, e.g. a charge limit)
     public static bool IsPluggedIn(this IBattery battery);
 }
 ```
@@ -831,6 +876,7 @@ public static class DeviceMonitoringExtensions
 {
     public static IServiceCollection AddConnectivity(this IServiceCollection services);
     public static IServiceCollection AddBattery(this IServiceCollection services);
+    public static IServiceCollection AddThermalMonitor(this IServiceCollection services);
 }
 ```
 
@@ -969,6 +1015,11 @@ public static partial class ConfigurationBuilderExtensions
     // waitForRemoteLoad blocks the configuration build on the first fetch, but a failed fetch (offline first
     // launch, server down) is logged and never fails the build - the cached file keeps serving.
     // Await GetRemoteConfigurationProvider().LoadAsync() yourself when you need the error.
+    // The remote provider serves the cached/fetched values itself, so with waitForRemoteLoad they are readable as
+    // soon as Build() returns, and each later load raises the configuration's reload token.
+    // RemoteConfig.CurrentConfiguration (for getData) is the configuration added before this call (the
+    // ConfigurationManager itself under MAUI / the generic host) with the last remote payload - the cache file or the
+    // previous load - on top, so getData can send a cached ETag/token. Built only when getData reads it.
     // Replaces AddRemote(configurationFilePath, configurationUri, ...), which was ambiguous on iOS/Android;
     // that overload is gone there and [Obsolete] elsewhere - never generate it.
     public static IConfigurationBuilder AddRemoteWithCacheFile(
