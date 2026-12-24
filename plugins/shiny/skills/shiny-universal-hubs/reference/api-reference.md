@@ -449,7 +449,8 @@ public interface IUniversalHubClient<out TContract> : IHubProxy<TContract> where
     HubClock Clock { get; }                                         // the host's clock, measured from its first use
     IObservable<HubHostInfo> DiscoverAll();
     IObservable<HubHostInfo> DiscoverAll(IEnumerable<Type> transports);
-    Task Connect(HubHostInfo host, HubConnectOptions? options = null, CancellationToken cancellationToken = default);
+    Task Connect(HubHostInfo host, HubConnectOptions? options = null, CancellationToken cancellationToken = default);   // same host: waits for it; another: replaces one under way
+    Task WaitForConnected(CancellationToken cancellationToken = default);   // through a connect/resume/KeepConnected try; throws HubDisconnectedException when nothing is trying
 }
 // UniversalHubClientTransportExtensions: client.IsEnabled<T>(), Enable<T>(), Disable<T>(), Solo<T>()
 
@@ -466,6 +467,7 @@ public sealed record HubConnectOptions(string? Name = null, string? AppVersion =
 {
     public IReadOnlyList<Type> Preferred { get; init; }
     public IReadOnlySet<Type>? Allowed { get; init; }
+    public bool KeepTrying { get; init; }            // retry until the host answers (1s doubling to 30s) instead of throwing
     public HubConnectOptions Prefer<TTransport>();  public HubConnectOptions Prefer(params IEnumerable<Type> transports);
     public HubConnectOptions Allow<TTransport>();   public HubConnectOptions Allow(params IEnumerable<Type> transports);
     public HubConnectOptions Only<TTransport>();
