@@ -151,6 +151,38 @@ triggers:
   - chat navigation
   - AiMauiShellTools
   - AddAiTools
+  - IPageInitialize
+  - OnInitialize
+  - load data once
+  - PageInitializer
+  - NavigateForResult
+  - ForResult
+  - page result
+  - pick and return
+  - INotificationNavigator
+  - notification navigation
+  - notification tap
+  - push notification tap
+  - NotificationNavigationOptions
+  - UseNotificationNavigation
+  - AddRouteBinder
+  - AddNavigationTelemetry
+  - NavigationTelemetry
+  - OpenTelemetry
+  - navigation tracing
+  - navigation metrics
+  - UsePrivacyScreen
+  - IPrivacyScreen
+  - PrivacyScreenOptions
+  - PrivacyScreenStyle
+  - privacy screen
+  - app switcher snapshot
+  - FLAG_SECURE
+  - BlockScreenshots
+  - SHINY013
+  - SHINY014
+  - SHINY015
+  - predictive back
 ---
 
 # Shiny MAUI Shell Skill
@@ -371,8 +403,9 @@ Implement these interfaces on ViewModels as needed:
 
 | Interface | Purpose |
 |-----------|---------|
-| `IPageLifecycleAware` | `OnAppearing()` / `OnDisappearing()` hooks |
-| `INavigationConfirmation` | `Task<bool> CanNavigate()` - confirm before leaving. **Only asked for user-driven Shell navigation** (tab tap, flyout, hardware back), not for `INavigator` calls - use an `INavigationInterceptor` to guard those |
+| `IPageInitialize` | `Task OnInitialize(CancellationToken)` - **load data here**. Runs once per ViewModel instance, the first time its page (or dialog) appears, before the first `OnAppearing`; the token is cancelled if the page leaves the stack (or the dialog closes) first, and a cancelled load runs again if the same instance is shown again. Not awaited by navigation - set an `IsBusy` flag |
+| `IPageLifecycleAware` | `OnAppearing()` / `OnDisappearing()` hooks - synchronous, fire on **every** appearance (returning from a pushed page, switching tabs) - do not load data here |
+| `INavigationConfirmation` | `Task<bool> CanNavigate()` - confirm before leaving. **Only asked for user-driven Shell navigation** (tab tap, flyout, hardware back and the Android back gesture, predictive back included), not for `INavigator` calls - use an `INavigationInterceptor` to guard those. Not asked when the back gesture leaves the app from a tab's root page |
 | `INavigationAware` | `OnNavigatingFrom(IDictionary<string, object>)` - mutate args before leaving |
 | `IQueryAttributable` | `ApplyQueryAttributes(IDictionary<string, object>)` - receive navigation args (only needed for string-based `NavigateTo(route, args)` — not needed when using `[ShellProperty]`) |
 | `IDisposable` | Cleanup when page is removed from navigation stack |
@@ -995,6 +1028,86 @@ public class MySheetPresenter : ViewDialogPresenter
 }
 ```
 
+### 6b. Pushed Pages That Return a Result
+
+The same `IDialogAware<T>` ViewModel can be **pushed** instead of shown as a dialog. Use the generated
+`NavigateTo{Route}ForResult` (emitted for every dialog-aware `[ShellMap]` with a registered route):
+
+```csharp
+var result = await navigator.NavigateToPickColorForResult(preset: "Blue");
+if (result.TryGetValue(out var colour))
+    this.Selected = colour;
+
+// underlying method - both type arguments required
+var result = await navigator.NavigateForResult<PickColorViewModel, string>(x => x.Preset = "Blue");
+```
+
+Rules:
+- The ViewModel only raises `Completed` / `Cancelled`. The page pops itself (with anything pushed above
+  it) before the await returns - **never also call `GoBack()`**, that pops the caller's page too.
+- Backing out / popping to root → `IsCancelled`. An interceptor refusing the push → `IsCancelled`. The
+  caller's `CancellationToken` → page popped, then `OperationCanceledException`.
+- A tab switch does not remove the page - the await stays pending.
+- The route must be registered: a `ShellContent` route (`registerRoute: false`) throws - use `ShowDialog`.
+- It is real navigation: interceptors run (`bypassInterceptors: true` skips them), `Navigating` /
+  `Navigated` fire, and the page gets the normal lifecycle. `Shell.PresentationMode="Modal"` works too.
+
+### 6c. Notification Taps
+
+`INotificationNavigator` turns a tapped notification's payload into navigation (cold start included).
+Call it from whatever owns the tap:
+
+```csharp
+public class MyPushDelegate(INotificationNavigator navigator) : IPushDelegate
+{
+    public Task OnEntry(PushNotification notification) => navigator.Handle(notification.Data);
+}
+```
+
+Payload: `{ "link": "product/42?tab=reviews" }` (resolved through the app link templates) or
+`{ "route": "order", "orderId": "42" }` (route name - last segment of `//main/order` also works - and the
+other keys bound onto `[ShellProperty]`s by name, case-insensitive, converted by the generated binder).
+Returns `AppLinkResult` (`Navigated` / `Blocked` / `Unhandled`). Keys are changed with
+`UseNotificationNavigation(o => { o.LinkKey = "url"; o.RouteKey = "screen"; })`. Routes mapped by hand
+need `ShinyAppBuilder.AddRouteBinder<TViewModel>((vm, values) => { ...; return true; })` for their values.
+A cold-start tap is pushed onto `UseAppLinks(o => o.DefaultRoot = "//home")`.
+
+### 6d. Privacy Screen
+
+Hide the app's content in the app switcher (banking-app style):
+
+```csharp
+builder.UseShinyShell(x => x
+    .AddGeneratedMaps()
+    .UsePrivacyScreen(o =>
+    {
+        o.BackgroundColor = Color.FromArgb("#512BD4");
+        o.Image = "logo.png";            // MauiImage name; svg sources are referenced as .png
+        // o.Style = PrivacyScreenStyle.Blur;          // iOS only
+        // o.Content = () => new MyPrivacyView();      // a new view every call
+        // o.BlockScreenshots = true;                  // Android FLAG_SECURE
+        // o.Enabled = false;                          // start off, turn on later
+    })
+);
+```
+
+Toggle at runtime with `IPrivacyScreen.IsEnabled` (eg. after sign-in) and `IPrivacyScreen.BlockScreenshots` (eg. only on a card-details page). iOS: overlay per scene while
+inactive. Android 13+: Recents screenshot disabled (no overlay) - the live tile shown while swiping straight into Overview is only blanked with `BlockScreenshots`. Android ≤12: overlay on pause.
+Mac Catalyst / macOS / Windows: `IsSupported == false`, no-op.
+
+### 6e. Telemetry
+
+```csharp
+builder.UseShinyShell(x => x.AddGeneratedMaps().AddNavigationTelemetry());
+builder.Services.AddOpenTelemetry()
+    .WithTracing(t => t.AddSource(NavigationTelemetry.ActivitySourceName))
+    .WithMetrics(m => m.AddMeter(NavigationTelemetry.MeterName));
+```
+
+One span per navigation (`navigate {route}`) and per `ShowDialog` (`dialog {ViewModel}`), plus the
+`shiny.navigation.duration` / `shiny.dialog.duration` histograms. No OpenTelemetry package needed by the
+library; routes are recorded without query strings or values.
+
 ### 7. ShellServices Aggregate
 
 `ShellServices` is a convenience record that bundles the shell services together. Inject it when a ViewModel or service needs both and you want a single parameter:
@@ -1085,6 +1198,30 @@ public static class DialogExtensions
 }
 ```
 
+For a dialog-aware route that is registered (not a `ShellContent`), a pushed counterpart is emitted
+alongside:
+```csharp
+    public static Task<DialogResult<string>> NavigateToPickColorForResult(this INavigator navigator,
+        string? preset = null,
+        bool bypassInterceptors = false,
+        CancellationToken cancellationToken = default)
+        => navigator.NavigateForResult<PickColorViewModel, string>(x => { if (preset is not null) x.Preset = preset; }, bypassInterceptors, cancellationToken);
+```
+
+`AddGeneratedMaps()` also registers a string binder per route with `[ShellProperty]`s
+(`AddRouteBinder<TViewModel>`), used by notification taps.
+
+### Navigation analyzers
+
+| Id | Severity | Fires when | Fix |
+|----|----------|-----------|-----|
+| SHINY013 | Info | `NavigateTo("detail")` / `builder.Add("detail")` names a route with a generated method | call `NavigateTodetail(...)` / `Adddetail(...)` |
+| SHINY014 | Warning | a string route segment is declared nowhere (`[ShellMap]`, `Add<,>`, `Routing.RegisterRoute`/`SetRoute`, `Route = ` in C#, Shell XAML) | fix the typo or register the route |
+| SHINY015 | Warning | `NavigateTo<T>` / `NavigateForResult<T,R>` / `ShowDialog<T,R>` / `builder.Add<T>` configure lambda never sets a required `[ShellProperty]` | use the generated method, or set it |
+
+Generate code that never triggers these: prefer the generated methods over string routes and over
+`NavigateTo<T>(configure)`.
+
 ### NavigationBuilderExtensions.g.cs
 Uses inline string literals (not `Routes.*` constants), so it works regardless of whether route constants are enabled:
 ```csharp
@@ -1157,7 +1294,8 @@ using Shiny;
 namespace MyApp.ViewModels;
 
 [ShellMap<DetailPage>("Detail")]
-public partial class DetailViewModel(INavigator navigator, IDialogs dialogs) : ObservableObject,
+public partial class DetailViewModel(INavigator navigator, IDialogs dialogs, IItemService items) : ObservableObject,
+    IPageInitialize,
     IPageLifecycleAware,
     INavigationConfirmation,
     INavigationAware,
@@ -1170,12 +1308,29 @@ public partial class DetailViewModel(INavigator navigator, IDialogs dialogs) : O
     [ObservableProperty]
     string title;
 
+    [ObservableProperty]
+    bool isBusy;
+
     bool hasUnsavedChanges;
 
-    // Page appeared
+    // Once, on first appearance, with ItemId already set - cancelled if the user leaves first
+    public async Task OnInitialize(CancellationToken cancellationToken)
+    {
+        this.IsBusy = true;
+        try
+        {
+            this.Title = (await items.Get(this.ItemId, cancellationToken)).Title;
+        }
+        finally
+        {
+            this.IsBusy = false;
+        }
+    }
+
+    // Page appeared (every time, including returning to it)
     public void OnAppearing()
     {
-        // Load data, start listening, etc.
+        // Start listening, refresh cheap state, etc.
     }
 
     // Page disappearing
@@ -1234,6 +1389,8 @@ public partial class DetailViewModel(INavigator navigator, IDialogs dialogs) : O
 10. **Pass results via GoBack args** - Return data to the previous page through navigation parameters
 11. **Use tab badges only on shell tabs** - Badge APIs resolve existing tab routes in the active Shell
 12. **Use `Navigate.*` for lightweight XAML wiring** - Prefer ViewModel commands when navigation needs branching logic or validation
+13. **Load data in `IPageInitialize.OnInitialize`** - not in `OnAppearing` (fires on every return) or the constructor (before `[ShellProperty]` values are set); pass the token to every async call
+14. **Return values from pushed pages with `NavigateTo{Route}ForResult`** - rather than GoBack args, when the caller wants to await a typed answer
 
 ## Reference Files
 

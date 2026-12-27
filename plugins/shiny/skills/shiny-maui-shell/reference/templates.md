@@ -60,6 +60,7 @@ namespace {Namespace}.ViewModels;
 
 [ShellMap<{Name}Page>("{route}")]
 public partial class {Name}ViewModel(INavigator navigator) : ObservableObject,
+    IPageInitialize,
     IPageLifecycleAware,
     INavigationConfirmation,
     INavigationAware,
@@ -68,9 +69,27 @@ public partial class {Name}ViewModel(INavigator navigator) : ObservableObject,
     [ObservableProperty]
     string title = "{Page Title}";
 
+    [ObservableProperty]
+    bool isBusy;
+
+    public async Task OnInitialize(CancellationToken cancellationToken)
+    {
+        // Once per instance, first appearance, [ShellProperty] values already set - load data here.
+        // The token is cancelled if the user leaves before it finishes.
+        this.IsBusy = true;
+        try
+        {
+            // await service.Load(..., cancellationToken);
+        }
+        finally
+        {
+            this.IsBusy = false;
+        }
+    }
+
     public void OnAppearing()
     {
-        // Page is visible - load data, subscribe to events
+        // Page is visible (every time) - subscribe to events, refresh cheap state
     }
 
     public void OnDisappearing()
@@ -266,6 +285,9 @@ if (result.TryGetValue(out var value))
 {
     // user accepted
 }
+
+// or push it as a page instead of a dialog (registered routes only) - it pops itself
+var pushed = await navigator.NavigateTo{route}ForResult(initial: someValue);
 ```
 
 ## Navigation Builder Usage Template
@@ -525,7 +547,7 @@ public partial class ItemListViewModel(INavigator navigator) : ObservableObject,
 ```csharp
 [ShellMap<ItemDetailPage>("ItemDetail")]
 public partial class ItemDetailViewModel(INavigator navigator, IDialogs dialogs, IItemService itemService) : ObservableObject,
-    IPageLifecycleAware,
+    IPageInitialize,
     INavigationConfirmation,
     IDisposable
 {
@@ -538,19 +560,9 @@ public partial class ItemDetailViewModel(INavigator navigator, IDialogs dialogs,
 
     bool isDirty;
 
-    public void ApplyQueryAttributes(IDictionary<string, object> query)
-    {
-        if (query.TryGetValue(nameof(ItemId), out var id))
-            ItemId = id?.ToString();
-    }
-
-    public async void OnAppearing()
-    {
-        if (!string.IsNullOrEmpty(ItemId))
-            Item = await itemService.GetItem(ItemId);
-    }
-
-    public void OnDisappearing() { }
+    // once, with ItemId already set; cancelled if the user backs out before it loads
+    public async Task OnInitialize(CancellationToken cancellationToken)
+        => Item = await itemService.GetItem(ItemId, cancellationToken);
 
     public async Task<bool> CanNavigate()
     {
