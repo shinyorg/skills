@@ -62,6 +62,17 @@ public interface INavigator
         CancellationToken cancellationToken = default
     ) where TViewModel : class, IDialogAware<T>;
 
+    // Push the page mapped to TViewModel and await its typed result. The page pops itself (and
+    // anything above it) when the ViewModel raises Completed/Cancelled - do not also GoBack().
+    // Leaving the page another way, or an interceptor refusing the push = IsCancelled.
+    // The route must be registered (a ShellContent route throws). Interceptors run unless bypassed.
+    // Prefer the generated NavigateTo{Route}ForResult extension.
+    Task<DialogResult<T>> NavigateForResult<TViewModel, T>(
+        Action<TViewModel>? configure = null,
+        bool bypassInterceptors = false,
+        CancellationToken cancellationToken = default
+    ) where TViewModel : class, IDialogAware<T>;
+
     // Pop to the root page, optionally passing arguments
     Task<bool> PopToRoot(params IEnumerable<(string Key, object Value)> args);
     Task<bool> PopToRoot(bool bypassInterceptors, CancellationToken cancellationToken = default, params IEnumerable<(string Key, object Value)> args);
@@ -462,6 +473,22 @@ await navigator
 - Style with `BadgeColor` / `BadgeTextColor` on the `Tab` in XAML; don't also bind `BadgeText` on that tab
 - Toolbar badges: bind `ToolbarItem.BadgeText` (`null` hides, `""` is a dot) - there is no `INavigator` API for them
 
+## IPageInitialize Interface
+
+Asynchronous, once-per-instance loading. Prefer it over `OnAppearing` for loading data.
+
+```csharp
+public interface IPageInitialize
+{
+    // Runs once per ViewModel instance, the first time its page (or dialog) appears - after the
+    // ViewModel is bound and [ShellProperty] values set, just before the first OnAppearing.
+    // Not awaited by navigation. The token is cancelled when the page leaves the stack / the
+    // dialog closes; a cancelled run starts again if the same instance is shown again.
+    // Exceptions are logged, never rethrown.
+    Task OnInitialize(CancellationToken cancellationToken);
+}
+```
+
 ## IPageLifecycleAware Interface
 
 Provides page appearing/disappearing lifecycle hooks on ViewModels.
@@ -632,6 +659,47 @@ public void OnNavigatingFrom(IDictionary<string, object> parameters)
 {
     parameters["LastViewed"] = CurrentItemId;
     parameters["Timestamp"] = DateTime.UtcNow;
+}
+```
+
+## INotificationNavigator Interface
+
+Always registered. Call it from the notification library's tap handler.
+
+```csharp
+public interface INotificationNavigator
+{
+    // { "link": "product/42" } -> app link templates; { "route": "order", "orderId": "42" } ->
+    // route + values bound onto [ShellProperty]s. A cold-start tap is queued until the first page
+    // appears. Navigated / Blocked (interceptor) / Unhandled (no key, unknown route, bad value).
+    Task<AppLinkResult> Handle(IEnumerable<KeyValuePair<string, string>> data);
+
+    // Whether Handle would navigate somewhere - without navigating.
+    bool CanHandle(IEnumerable<KeyValuePair<string, string>> data);
+}
+```
+
+## IPrivacyScreen Interface
+
+Registered by `UsePrivacyScreen()`.
+
+```csharp
+public interface IPrivacyScreen
+{
+    bool IsSupported { get; }   // false on Mac Catalyst, macOS, Windows
+    bool IsEnabled { get; set; } // toggle at runtime; turning it off lifts a visible overlay
+    bool BlockScreenshots { get; set; } // Android FLAG_SECURE (while enabled); toggle at runtime, eg. per page
+    bool IsShowing { get; }      // an overlay is up right now
+}
+
+public class PrivacyScreenOptions
+{
+    public bool Enabled { get; set; } = true;
+    public PrivacyScreenStyle Style { get; set; } = PrivacyScreenStyle.Solid; // or Blur (iOS)
+    public Color? BackgroundColor { get; set; }  // null = system background
+    public string? Image { get; set; }           // MauiImage name, centred
+    public Func<View>? Content { get; set; }     // custom view - return a NEW view every call
+    public bool BlockScreenshots { get; set; }   // Android FLAG_SECURE while enabled
 }
 ```
 
@@ -815,6 +883,22 @@ public sealed class ShinyAppBuilder(MauiAppBuilder builder)
     // Route registration lookup - page/ViewModel types plus whether the route was registered
     // with Shell (false means it is declared in AppShell XAML).
     (bool RegisterRoute, Type PageType, Type ViewModelType)? GetRouteInfo(string route);
+
+    // Built-in INavigationObserver + IDialogObserver recording spans and histograms on the
+    // "Shiny.Maui.Shell" ActivitySource / Meter (see NavigationTelemetry constants). Idempotent.
+    ShinyAppBuilder AddNavigationTelemetry();
+
+    // Cover the app in the app switcher. Registers IPrivacyScreen. Calling again replaces the options.
+    ShinyAppBuilder UsePrivacyScreen(Action<PrivacyScreenOptions>? configure = null);
+
+    // Change the payload keys INotificationNavigator reads (defaults "link" / "route").
+    ShinyAppBuilder UseNotificationNavigation(Action<NotificationNavigationOptions> configure);
+
+    // Binds string values (notification payload keys) onto a ViewModel; return false when a
+    // required value is missing or unconvertible. AddGeneratedMaps() registers one per [ShellMap].
+    ShinyAppBuilder AddRouteBinder<TViewModel>(
+        Func<TViewModel, IReadOnlyDictionary<string, string>, bool> bind
+    ) where TViewModel : class;
 
     // Register a quick action by hand. The generated AddGeneratedMaps() emits calls to this, so
     // shortcuts still work with source generation disabled. configure handles routes whose
