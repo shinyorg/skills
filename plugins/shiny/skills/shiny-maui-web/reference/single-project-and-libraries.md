@@ -60,6 +60,8 @@ Commands: `dotnet build -f net11.0-browser`, `dotnet run -f net11.0-browser`, `d
 What the SDK does:
 - Builds `net11.0-browser` with `Microsoft.NET.Sdk.WebAssembly`, the other TFMs with `Microsoft.NET.Sdk`.
 - References `Platform.Maui.Web` at its own version (`MauiWebImplicitPackageReference=false` to reference it yourself).
+  `UseWebOS=true` also references `Platform.Maui.Web.WebOS` (LG webOS TV; `dotnet run -c Release -p:WebOSDevice=<ares device>`
+  publishes, installs, starts and opens `ares-inspect` on the TV).
 - Supplies `index.html` and `main.js` when the web root has none (title from `ApplicationTitle`, `MauiIcon` favicon,
   `MauiSplashScreen` from the first paint). Add your own `index.html` to replace it.
 - `Platforms/Browser/wwwroot/` (if present) becomes the browser's web root, so `wwwroot/` can stay BlazorWebView's.
