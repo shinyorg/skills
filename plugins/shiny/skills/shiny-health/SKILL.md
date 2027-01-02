@@ -63,6 +63,10 @@ triggers:
   - real-time health
   - health changes
   - AddHealthIntegration
+  - IHealthDelegate
+  - IHealthBackgroundDelivery
+  - background delivery
+  - READ_HEALTH_DATA_IN_BACKGROUND
   - Shiny.Health
   - blood glucose
   - body temperature
@@ -144,6 +148,7 @@ Invoke this skill when the user wants to:
 - Query health metrics (steps, heart rate, calories, distance, weight, height, body fat, blood pressure, oxygen saturation, sleep, hydration)
 - Write/log health data (steps, weight, hydration, blood pressure, etc.)
 - Observe real-time health data changes (e.g., monitor step counts or heart rate as they are recorded)
+- React to health data changes while the app is in the background or closed
 - Set up health data access in a .NET MAUI application
 - Request health data permissions (read and/or write) on iOS or Android
 - Work with time-bucketed health data aggregations
@@ -285,6 +290,9 @@ Android uses Health Connect (the replacement for the deprecated Google Fit API).
 <uses-permission android:name="android.permission.health.WRITE_INTERMENSTRUAL_BLEEDING" />
 <uses-permission android:name="android.permission.health.WRITE_EXERCISE" />
 <uses-permission android:name="android.permission.health.WRITE_NUTRITION" />
+
+<!-- Only with AddHealthIntegration<TDelegate>(): read changes while the app is in the background -->
+<uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
 
 <!-- Allow your app to discover Health Connect -->
 <queries>
@@ -468,6 +476,25 @@ public interface IHealthService
 
     // Menstruation flow is categorical/event-based - no interval bucketing, returns individual records
     Task<IList<MenstruationFlowResult>> GetMenstruationFlow(DateTimeOffset start, DateTimeOffset end, CancellationToken cancelToken = default);
+}
+```
+
+### IHealthDelegate and IHealthBackgroundDelivery
+
+Both exist only with `AddHealthIntegration<TDelegate>()`. Resolving `IHealthBackgroundDelivery` without a delegate registered fails, so never inject it in an app that uses the plain `AddHealthIntegration()`.
+
+```csharp
+public interface IHealthDelegate
+{
+    // A watched type changed (iOS: also once per type at every launch). Query IHealthService for the data.
+    Task OnChanged(DataType dataType);
+}
+
+public interface IHealthBackgroundDelivery
+{
+    IReadOnlyList<DataType> DataTypes { get; }          // saved, survives restarts
+    Task<bool> Start(params DataType[] dataTypes);      // false if any type can't be delivered
+    Task Stop(params DataType[] dataTypes);             // none = stop all
 }
 ```
 
@@ -704,6 +731,46 @@ await foreach (var result in health.Observe(DataType.HeartRate, pollingInterval:
         Console.WriteLine($"Heart rate: {numeric.Value} bpm");
 }
 ```
+
+### Background Changes
+
+Register a delegate to be told when health data changes, also while your app is in the background or closed. The delegate is optional: without it, nothing changes. Nothing is delivered until the app chooses the data types at runtime, usually right after access was granted. The choice is saved, so it survives app restarts until you stop it.
+
+```csharp
+builder.Services.AddHealthIntegration<MyHealthDelegate>();
+
+public class MyHealthDelegate(IHealthService health) : IHealthDelegate
+{
+    public async Task OnChanged(DataType dataType)
+    {
+        // query the data you need, this only tells you what changed
+        var end = DateTimeOffset.Now;
+        var readings = await health.GetBloodPressure(end.AddDays(-1), end, Interval.Hours);
+    }
+}
+
+// at runtime, inject IHealthBackgroundDelivery
+await health.RequestPermissions(DataType.BloodPressure, DataType.HeartRate);
+var started = await backgroundDelivery.Start(DataType.BloodPressure, DataType.HeartRate);
+
+await backgroundDelivery.Stop(DataType.HeartRate);  // or Stop() to stop all
+IReadOnlyList<DataType> watched = backgroundDelivery.DataTypes;
+```
+
+`Start` returns `false` when a type can't be delivered: it is not supported on the device, the iOS entitlement is missing, or background reads are unavailable or denied on Android. Calling it again for a type already started is safe. `OnChanged` only says what changed: query the data yourself, and expect calls where nothing new turns up.
+
+**iOS** uses HealthKit background delivery (`HKObserverQuery`), which launches your app when a watched type changes:
+- Needs the `com.apple.developer.healthkit.background-delivery` entitlement
+- `OnChanged` runs once per type at every launch, and can run more than once per change (a blood pressure reading is two samples)
+- iOS decides when to launch the app, and caps some types no matter what: steps are delivered at most hourly
+- A deletion in the background may only be reported with the next added sample or launch
+- iOS does not launch the app after the user force quits it, and health data can't be read while the device is locked
+- Background delivery does not work on the simulator, there `OnChanged` only runs while the app does
+
+**Android** has no change notifications, so a [Shiny.Jobs](https://shinylib.net/client/jobs/) background job checks Health Connect's change tokens:
+- Declare `android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND` in your manifest. `Start` asks for it, and returns `false` when the installed Health Connect doesn't support background reads
+- The job runs about every 15 minutes, as Android allows, so a change is reported late. It also reports records that were changed or deleted
+- `OnChanged` runs once per type that changed since the last run. A type whose change token expired (after 30 days) is reported as changed
 
 ## Platform Notes
 
