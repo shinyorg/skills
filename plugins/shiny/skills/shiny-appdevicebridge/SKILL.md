@@ -182,6 +182,17 @@ triggers:
   - DynamicServiceUuid
   - IPushBridge
   - INotificationsBridge
+  - NotificationAccessDetails
+  - DeliveredNotification
+  - GetDeliveredAsync
+  - GetLaunchAsync
+  - OpenSettingsAsync
+  - notification.dismissed
+  - notification.access
+  - MaxBatchDelay
+  - live activity broadcast channel
+  - UserInitiated transfer
+  - KeepTrying
   - ITransfersBridge
   - IHealthBridge
   - ISpeechBridge
@@ -781,7 +792,7 @@ sealed class TripGpsDelegate(TripStore trips) : IGpsDelegate
 | built in | (always) | `Shiny.AppDeviceBridge.Client`: `IHostBridge`, `ISettingsBridge`, `IFilesBridge`, `ILinksBridge` |
 | `Shiny.AppDeviceBridge` (the server) | `AddAppBridge(store => store.AppleAppId = …, startup => startup.Arguments.Add(…))` | `Shiny.AppDeviceBridge.Client`: `IAppBridge` (`AppJsonContext`) — info, orientation, screen (`app.screen`), settings, store (Shiny.AppStore's `IAppStore`; 501 unless `store` is passed; `OpenReviewPageAsync`), launch at login (Shiny.Core's `IAppStartupInstaller`; 409 `startup_failed`), battery (`app.battery` carries `BatteryInfo` with energy saver) and connectivity, from Shiny.Core's `IPlatform`, `IScreenInfo`, `IBattery` and `IConnectivity`. No MAUI; a host without MAUI calls `services.AddBattery()` / `AddConnectivity()` itself |
 | `Shiny.AppDeviceBridge.Maui` | `AddDeviceBridge()`, `AddSensorsBridge()`, `AddPasskeysBridge("example.com")` (relying party ids required; each needs the app's domain association — Apple `webcredentials:` + AASA, Android `assetlinks.json`) | `Shiny.AppDeviceBridge.Client`: `IDeviceBridge` (`DeviceJsonContext`) — browser (`http`/`https`/`mailto`/`tel` only), map, share (text or file roots, ≤ 20), haptics, vibrate (≤ 5 s), keep-awake (`PUT` 501 where it does not hold), clipboard (≤ 1 MB), over MAUI Essentials, each 501 alone where missing; `ISensorsBridge` — start a sensor with a speed and `MinIntervalMs`, readings only as events (`OnCompassAsync`, …), each stopped once nothing listens to its event; `IPasskeysBridge` (`PasskeysJsonContext`) — WebAuthn passkeys, iOS / Mac Catalyst / Android / Windows, `501` on AppKit and Linux; see Passkeys below |
-| `.Gps` | `AddGpsBridge()`, `AddMotionActivityBridge()`, `AddGeocodingBridge()` | `IGpsBridge`, `IMotionBridge`, `IGeocodingBridge` (`GpsJsonContext`): GPS on Android, iOS, Mac Catalyst, macOS (AppKit), Windows and Linux (GeoClue2 through Shiny.Gps.Linux, registered by `AddGpsBridge()` only on Linux; to set GeoClue's desktop id call `services.AddLinuxGps(o => o.DesktopId = "com.mycompany.myapp")` before the bridge, which keeps it), 501 elsewhere; motion on Android, iOS, Mac Catalyst only. `ReverseGeocodeAsync(latitude, longitude)` returns `Placemark`s from the platform geocoder (MapKit on iOS/Mac Catalyst/macOS, Android's Geocoder) or OpenStreetMap's Nominatim everywhere else, so it works on every platform; `services.AddGeocoding(o => o.BaseUri = …)` before the bridge points Nominatim at your own server. It needs network but no location permission, and fails with 503 `geocoder_unavailable` when offline. Address → position is the Maps package's `IDirectionsBridge.GeocodeAsync`, not this |
+| `.Gps` | `AddGpsBridge()`, `AddMotionActivityBridge()`, `AddGeocodingBridge()` | `IGpsBridge`, `IMotionBridge`, `IGeocodingBridge` (`GpsJsonContext`): GPS on Android, iOS, Mac Catalyst, macOS (AppKit), Windows and Linux (GeoClue2 through Shiny.Gps.Linux, registered by `AddGpsBridge()` only on Linux; to set GeoClue's desktop id call `services.AddLinuxGps(o => o.DesktopId = "com.mycompany.myapp")` before the bridge, which keeps it), 501 elsewhere; motion on Android, iOS, Mac Catalyst only. `ReverseGeocodeAsync(latitude, longitude)` returns `Placemark`s from the platform geocoder (MapKit on iOS/Mac Catalyst/macOS, Android's Geocoder) or OpenStreetMap's Nominatim everywhere else, so it works on every platform; `services.AddGeocoding(o => o.BaseUri = …)` before the bridge points Nominatim at your own server. It needs network but no location permission, and fails with 503 `geocoder_unavailable` when offline. Address → position is the Maps package's `IDirectionsBridge.GeocodeAsync`, not this. `GpsListenerSettings.MaxBatchDelay` batches background readings on Android for low-power trip logging (every reading still arrives, later); ignored elsewhere, 400 past a day |
 | `.Geofencing` | `AddGeofenceBridge()` | `IGeofencesBridge` (`GeofencingJsonContext`) |
 | `.RegionGeofencing` | `AddRegionGeofenceBridge(cfg => cfg.AddGeocoderRegionSet(name, GeocoderRegionLevel.X) / .AddDocumentRegionSet<T>(name, idSelector, nameSelector, withinMeters:, filter:) / .AddNorthAmericanRegions() / .AddNorthAmericanCities(withinMeters:) / .AddRegionSet(name, IRegionSource), o => { o.UseDelegate<T>(); o.RegionSerializerOptions; })` | `IRegionGeofencesBridge` (`RegionGeofencingJsonContext`): `GetStatusAsync`, `RequestAccessAsync`, `StartAsync`, `StopAsync`, `GetCurrentAsync`, `OnChangeAsync` (`regiongeofence.change`; native call `regiongeofence`). Backed by Shiny.Geofencing.Regions; region sets are registered in C# only, and the app must not also call `AddRegionGeofencing`. Document sets (`AddDocumentRegionSet`, `AddNorthAmerican*`) need the app to reference Shiny.Geofencing.Regions.DocumentDb and register a SQLite store with the geometry mapped (`MapSpatialProperty` / `MapNorthAmericaData()`, plus `AddNorthAmericaSeeder()` for the dataset). `region`: a geocoder set's placemark always; anything else only through `o.RegionSerializerOptions` metadata (pass the store's `JsonSerializerOptions`), null without it. `start`: 409 `geofence_refused`. Shares Shiny.Gps' listener with the GPS bridge. Android, iOS, Mac Catalyst; 501 elsewhere |
 | `.BluetoothLE` | `AddBluetoothLEBridge()` | `IBluetoothLEBridge` |
@@ -803,8 +814,8 @@ sealed class TripGpsDelegate(TripStore trips) : IGpsDelegate
 | `.Nfc` | `AddNfcBridge()`; Android `android.permission.NFC`, iOS `NFCReaderUsageDescription` + the NFC entitlement (`TAG`) | `INfcBridge` — NDEF tags via Shiny.Nfc: one-tap read/write, scans with `nfc.tag` events, held-tag write/lock; Android, iOS, PC/SC on Windows/macOS/Linux, `501` on Mac Catalyst; see NFC below |
 | `.Vpn` | `AddVpnBridge()`; Apple also needs the Personal VPN capability (`com.apple.developer.networking.vpn.api` = `allow-vpn`) | `IVpnBridge` — the OS's IKEv2 VPN client via Shiny.Net.Vpn; iOS, Mac Catalyst, macOS, Android 11+ and Linux, `501` on Windows; see VPN below |
 | `.Maps` | `AddMapsBridge(o => { o.Basemap; o.Catalog; o.CatalogPublicKey; o.Directions.Router; o.Directions.Geocoder; o.Traffic; o.TrafficIncidents; })` — callable repeatedly, one options instance; `.Maps.Valhalla`: `AddOnDeviceDirections()` | `IMapsBridge`, `IDirectionsBridge` (`Shiny.AppDeviceBridge.Maps.Client`, `AddMapsBridgeClient()`/`AddDirectionsBridgeClient()`, or `AddBridgeMaps()` from `.Maps.Blazor`) — see Maps below |
-| `.Notifications` | `AddNotificationsBridge()`; a custom delegate: `AddNotificationsBridge(o => o.UseDelegate<MyNotificationDelegate>())` (subclass `WebAppNotificationDelegate`) | `INotificationsBridge` — channel actions are `NotificationChannelAction(Identifier, Title, ActionType, RequiresUnlock)`; set `RequiresUnlock: true` on actions with a real-world effect ("Open Garage") |
-| `.HttpTransfers` | `AddHttpTransfersBridge()` | `ITransfersBridge` |
+| `.Notifications` | `AddNotificationsBridge()`; a custom delegate: `AddNotificationsBridge(o => o.UseDelegate<MyNotificationDelegate>())` (subclass `WebAppNotificationDelegate`) | `INotificationsBridge` — channel actions are `NotificationChannelAction(Identifier, Title, ActionType, RequiresUnlock)`; set `RequiresUnlock: true` on actions with a real-world effect ("Open Garage"). `GetDeliveredAsync()` (on screen, with `DeliveredAt`), `CancelAsync(id, NotificationCancelScope.Displayed \| Pending)` (off the list but keep the repeat, or the reverse), `GetLaunchAsync()` (the tap that started the app — route from it on the first page; Android and Apple, `null` elsewhere), `GetAccessAsync()` (`NotificationAccessDetails`, each permission, `null` where the platform has none; never prompts), `OpenSettingsAsync(new(channel))` (501 on Linux). Events: `OnEntryAsync`, `OnReceivedAsync` (Android always, elsewhere while the app runs), `OnDismissedAsync`, `OnAccessChangedAsync`. `NotificationRepeat` adds `DayOfMonth`/`Month`/`StartAt`/`EndAt`, `NotificationGeofence` adds `NotifyOnEntry`/`NotifyOnExit`/`ExpiresAt` (geofence triggers: Android, iOS, Mac Catalyst; 501 elsewhere), `NotificationRequest` adds `Silent` and `ExpiresAfter`; `Image` shows on every platform |
+| `.HttpTransfers` | `AddHttpTransfersBridge()` | `ITransfersBridge` — `TransferRequest(…, UserInitiated: true)` for a transfer the user is waiting on: the system's progress UI on iOS 26+ (needs `<bundle id>.userjob.*` in `BGTaskSchedulerPermittedIdentifiers`), a user-initiated data transfer job on Android 14+; queue it from the foreground; a regular transfer elsewhere |
 | `.AutoUpdate` | `AddWebAppAutoUpdate(o => …)` — `WebAppAutoUpdateOptions`: `RequiredInternetAccess` (`Any`), `RequireCharging`, `UseMeteredConnection` (on), `RegisterTransferService` (on) | none — not a bridge; background web app updates (Shiny.Jobs + Shiny.Net.Http) |
 | `.AppLinks` | `AddAppLinksBridge(o => …)` | `ILinksBridge` (built in) |
 | `.ShareTarget` | `AddShareTargetBridge(o => o.Root = "data")` — `ShareTargetOptions`: `Root` (`data`), `MaxPending` (20), `MaxFiles` (20), `MaxTextLength`, `AcceptCommandLineFiles` (Linux, off) | `IShareTargetBridge` — text, links and files other apps share to this one, queued for the page; see Receiving shares below |
@@ -943,8 +954,12 @@ itself unless the app already registered `ILiveActivityManager`). iOS 16.2+ and 
   `GetActivitiesAsync()`, `GetStatusAsync()` / `RequestAccessAsync()` (`Access`, `PushToStartToken`).
   `LiveActivityProgress`: `Value` 0–1, or `Start`/`End` for a system-driven timer, or `Indeterminate`.
 - Errors: `404` unknown id, `400` no content / progress outside 0–1, `502 live_activity_failed` when ActivityKit refuses.
-- **`RequestPushToken` defaults to true and needs the `aps-environment` entitlement on iOS** (ActivityKit otherwise fails
-  with "ActivityInput error 0"). Generate `RequestPushToken: false` unless the app is set up for push.
+- **`RequestPushToken` (null) asks for a token unless `ChannelId` is set, and a token needs the `aps-environment`
+  entitlement on iOS** (ActivityKit otherwise fails with "ActivityInput error 0"). Generate `RequestPushToken: false`
+  unless the app is set up for push.
+- **Broadcast channels (iOS 18+):** `new LiveActivityStartRequest(content, ChannelId: "match-7")` follows an APNs
+  channel your server created, so one push updates every activity on it. Never combine it with `RequestPushToken: true`
+  (400); below iOS 18 it is a 501, and Android ignores it (use an FCM topic through the push bridge there).
 - **Server-driven updates:** send the tokens to your server from the page, and from the app's native code for tokens
   issued with no page open:
   `liveactivities.token` (`{ activityId, token }`, per activity) and `liveactivities.starttoken` (`{ token }`, iOS 17.2+
@@ -1194,7 +1209,9 @@ public sealed class GameHub(GameEngine engine) : WebAppHub
 - **Joining another device's hub** (any hub, compiled or a web app's): `CreateClientAsync(new HubClientRequest("game",
   "_myapp._tcp", characteristicUuid /* null keeps it off BLE */, serviceUuid))`, then — with `OnHostAsync` listened to first (`409 not_listening`) — `DiscoverAsync(id, new(Transports))`;
   `ConnectAsync(id, new HubConnectRequest(Host: seen.Name /* or Url: "http://…" */, Name: "Allan", Prefer: HubTransports.Ble,
-  Allowed: HubTransports.Ble | HubTransports.Http))`; `InvokeAsync(id, new HubInvokeRequest("Send", [json]))` (a hub's
+  Allowed: HubTransports.Ble | HubTransports.Http))` — add `KeepTrying: true` for a host that may not be up yet: it answers
+  at once, retries in the background (1 s doubling to 30 s) and reports the connection on `OnClientChangedAsync`;
+  disconnecting or removing the client stops it; `InvokeAsync(id, new HubInvokeRequest("Send", [json]))` (a hub's
   own failure is `result.Error`, not an exception), `StreamAsync` with items on `OnStreamItemAsync`, pushes on
   `OnPushAsync`, status on `OnClientChangedAsync`. `409 refused` carries the host's reason. Clients share
   `AddHubsBridge(server => …, clients => clients.UseMultipeer("myapp-mc"))`'s options; Wi-Fi and BLE come from each
